@@ -1,23 +1,34 @@
 """Logic layer of the gate simulator.
 
 Nothing in this file knows about tkinter or drawing. The GUI (view.py) only
-talks to it through `Circuit` and the node classes below.
+talks to it through `Circuit`, `Library` and the node classes below.
 """
+import json
+
+# Picker categories for the built-in parts (custom parts add their own).
+BUILTIN_CATEGORIES = [
+    ("Basic Gates", ["AND", "OR", "NOT"]),
+    ("Compound Gates", ["NAND", "NOR", "XOR", "XNOR"]),
+    ("Input / Output", ["SWITCH", "LAMP"]),
+]
 
 
 class base_gate():
     kind = "BASE"
     max_inputs = 2
+    n_outputs = 1          # output pins that can be wired to something
 
     def __init__(self, name):
         self.name = name
         self.id = None
-        # One slot per input pin. A slot holds the node feeding it, or None.
+        # One slot per input pin: the node feeding it (or None), and which of
+        # that node's output pins is used.
         self.inputs = [None] * self.max_inputs
+        self.input_pins = [0] * self.max_inputs
         self._evaluating = False
 
-    def add_input(self, input_gate, slot=None):
-        """Plug `input_gate` into `slot` (or the first free slot)."""
+    def add_input(self, input_gate, slot=None, pin=0):
+        """Plug output `pin` of `input_gate` into `slot` (or the first free slot)."""
         if slot is None:
             if None not in self.inputs:
                 raise ValueError(f"{self.name} has no free input")
@@ -25,25 +36,40 @@ class base_gate():
         if not 0 <= slot < self.max_inputs:
             raise ValueError(f"{self.name} has no input slot {slot}")
         self.inputs[slot] = input_gate
+        self.input_pins[slot] = pin
         return slot
 
     def remove_input(self, slot):
         self.inputs[slot] = None
+        self.input_pins[slot] = 0
 
-    def compute(self, values):
-        """Boolean function of the gate. `values` has one bool per input slot."""
+    def logic(self, values):
+        """Boolean function of a single-output gate."""
         raise NotImplementedError("Subclasses should implement this method.")
 
-    def evaluate(self):
-        # Unconnected inputs read as False.
+    def compute(self, values):
+        """Returns one bool per output. Multi-output parts override this."""
+        return [bool(self.logic(values))]
+
+    def evaluate_all(self, memo=None):
+        """All output values. Unconnected inputs read as False."""
+        memo = {} if memo is None else memo
+        if id(self) in memo:
+            return memo[id(self)]
         if self._evaluating:
             raise RuntimeError("Feedback loop detected")
         self._evaluating = True
         try:
-            values = [bool(src.evaluate()) if src else False for src in self.inputs]
-            return bool(self.compute(values))
+            values = [src.evaluate_all(memo)[pin] if src else False
+                      for src, pin in zip(self.inputs, self.input_pins)]
+            result = self.compute(values)
         finally:
             self._evaluating = False
+        memo[id(self)] = result
+        return result
+
+    def evaluate(self, pin=0):
+        return self.evaluate_all()[pin]
 
 
 # ---------------------------------------------------------------- gates
@@ -51,14 +77,14 @@ class base_gate():
 class AndGate(base_gate):
     kind = "AND"
 
-    def compute(self, values):
+    def logic(self, values):
         return all(values)
 
 
 class OrGate(base_gate):
     kind = "OR"
 
-    def compute(self, values):
+    def logic(self, values):
         return any(values)
 
 
@@ -66,42 +92,42 @@ class NotGate(base_gate):
     kind = "NOT"
     max_inputs = 1
 
-    def compute(self, values):
+    def logic(self, values):
         return not values[0]
 
 
 class NandGate(base_gate):
     kind = "NAND"
 
-    def compute(self, values):
+    def logic(self, values):
         return not all(values)
 
 
 class NorGate(base_gate):
     kind = "NOR"
 
-    def compute(self, values):
+    def logic(self, values):
         return not any(values)
 
 
 class XorGate(base_gate):
     kind = "XOR"
 
-    def compute(self, values):
+    def logic(self, values):
         return sum(values) % 2 == 1
 
 
 class XnorGate(base_gate):
     kind = "XNOR"
 
-    def compute(self, values):
+    def logic(self, values):
         return sum(values) % 2 == 0
 
 
 # ------------------------------------------------- sources and sinks
 
 class Switch(base_gate):
-    """Manual input: click it in the GUI to flip between 0 and 1."""
+    """Manual input terminal: click it in the GUI to flip between 0 and 1."""
     kind = "SWITCH"
     max_inputs = 0
 
@@ -112,16 +138,17 @@ class Switch(base_gate):
     def toggle(self):
         self.state = not self.state
 
-    def compute(self, values):
+    def logic(self, values):
         return self.state
 
 
 class Lamp(base_gate):
-    """Output indicator: lit when its input is 1."""
+    """Output terminal: lit when its input is 1."""
     kind = "LAMP"
     max_inputs = 1
+    n_outputs = 0          # nothing can be wired out of it, but its value is readable
 
-    def compute(self, values):
+    def logic(self, values):
         return values[0]
 
 
@@ -130,34 +157,151 @@ NODE_TYPES = {cls.kind: cls for cls in GATE_TYPES + [Switch, Lamp]}
 GATE_KINDS = [cls.kind for cls in GATE_TYPES]
 
 
+# ------------------------------------------------------ custom gates
+
+class CustomGate(base_gate):
+    """A gate built from other gates.
+
+    It owns a private copy of the circuit it was defined from. The definition's
+    SWITCH terminals become its inputs and its LAMP terminals become its outputs
+    (pin labels are the terminals' names).
+    """
+
+    def __init__(self, name, definition, library):
+        self.kind = definition["name"]
+        self.sub, _ = Circuit.from_dict(definition["circuit"], library)
+        self.in_nodes = [self.sub.nodes[i] for i in definition["input_ids"]]
+        self.out_nodes = [self.sub.nodes[i] for i in definition["output_ids"]]
+        self.input_names = [n.name for n in self.in_nodes]
+        self.output_names = [n.name for n in self.out_nodes]
+        self.max_inputs = len(self.in_nodes)
+        self.n_outputs = len(self.out_nodes)
+        super().__init__(name)
+
+    def compute(self, values):
+        for switch, value in zip(self.in_nodes, values):
+            switch.state = bool(value)
+        memo = {}
+        return [lamp.evaluate_all(memo)[0] for lamp in self.out_nodes]
+
+
+class Library:
+    """The user's custom gate definitions."""
+
+    def __init__(self):
+        self.defs = {}
+
+    def has(self, kind):
+        return kind in self.defs
+
+    def get(self, kind):
+        if kind not in self.defs:
+            raise ValueError(f"Unknown component '{kind}'")
+        return self.defs[kind]
+
+    def define(self, name, category, circuit, layout):
+        """Turn `circuit` into a reusable gate.
+
+        Inputs are its SWITCH nodes and outputs its LAMP nodes, both ordered
+        top to bottom by their position in `layout`.
+        """
+        name, category = name.strip(), (category or "").strip() or "Custom"
+        if not name:
+            raise ValueError("Give the gate a name")
+        taken = {k.lower() for k in list(NODE_TYPES) + list(self.defs)}
+        if name.lower() in taken:
+            raise ValueError(f"A component called '{name}' already exists")
+
+        def ordered(cls):
+            nodes = [n for n in circuit.nodes.values() if isinstance(n, cls)]
+            nodes.sort(key=lambda n: (layout[n.id][1], layout[n.id][0]))
+            return [n.id for n in nodes]
+
+        input_ids, output_ids = ordered(Switch), ordered(Lamp)
+        if not input_ids:
+            raise ValueError("Add at least one SWITCH - it becomes an input of the new gate")
+        if not output_ids:
+            raise ValueError("Add at least one LAMP - it becomes an output of the new gate")
+
+        definition = {"name": name, "category": category,
+                      "circuit": circuit.to_dict(layout),
+                      "input_ids": input_ids, "output_ids": output_ids}
+        CustomGate(name, definition, self)       # raises if the definition is unusable
+        self.defs[name] = definition
+        return definition
+
+    def categories(self):
+        """{category: [kinds]} for the picker: built-in parts first, then custom."""
+        cats = {c: list(kinds) for c, kinds in BUILTIN_CATEGORIES}
+        for name in sorted(self.defs, key=str.lower):
+            cats.setdefault(self.defs[name]["category"], []).append(name)
+        return cats
+
+    def to_dict(self):
+        return dict(self.defs)
+
+    def merge(self, defs):
+        """Adopt definitions we don't have yet (existing ones win)."""
+        for name, definition in defs.items():
+            self.defs.setdefault(name, definition)
+
+    def save(self, path):
+        with open(path, "w") as f:
+            json.dump(self.to_dict(), f, indent=2)
+
+    def load(self, path):
+        with open(path) as f:
+            self.merge(json.load(f))
+
+
 # -------------------------------------------------------------- circuit
 
 class Circuit:
     """A set of nodes plus the wires between them (wires live in node.inputs)."""
 
-    def __init__(self):
+    def __init__(self, library=None):
+        self.library = library if library is not None else Library()
         self.nodes = {}
         self._next_id = 1
+
+    def _unique_name(self, prefix):
+        used = {n.name for n in self.nodes.values()}
+        i = 1
+        while f"{prefix}{i}" in used:
+            i += 1
+        return f"{prefix}{i}"
 
     def add(self, kind, node_id=None):
         node_id = node_id or self._next_id
         self._next_id = max(self._next_id, node_id + 1)
-        node = NODE_TYPES[kind](f"{kind}{node_id}")
+        name = self._unique_name({"SWITCH": "IN", "LAMP": "OUT"}.get(kind, kind))
+        if kind in NODE_TYPES:
+            node = NODE_TYPES[kind](name)
+        else:
+            node = CustomGate(name, self.library.get(kind), self.library)
         node.id = node_id
         self.nodes[node_id] = node
         return node
+
+    def rename(self, node, name):
+        name = name.strip()
+        if not name:
+            raise ValueError("A name can't be empty")
+        node.name = name
 
     def remove(self, node):
         self.nodes.pop(node.id, None)
         for other in self.nodes.values():
             for slot, src in enumerate(other.inputs):
                 if src is node:
-                    other.inputs[slot] = None
+                    other.remove_input(slot)
 
-    def connect(self, src, dst, slot):
+    def connect(self, src, dst, slot, pin=0):
+        if not 0 <= pin < src.n_outputs:
+            raise ValueError(f"{src.name} has no output pin {pin}")
         if src is dst or self._depends_on(src, dst):
             raise ValueError("That wire would create a feedback loop")
-        dst.add_input(src, slot)
+        dst.add_input(src, slot, pin)
 
     def disconnect(self, dst, slot):
         dst.remove_input(slot)
@@ -166,34 +310,49 @@ class Circuit:
         return any(s is target or (s and self._depends_on(s, target))
                    for s in node.inputs)
 
+    def evaluate_all(self):
+        """{node id: [output values]} for every node."""
+        memo = {}
+        return {n.id: n.evaluate_all(memo) for n in self.nodes.values()}
+
     # --- persistence (positions belong to the view, so they are passed in)
 
-    def to_dict(self, layout):
+    def to_dict(self, layout, include_library=False):
         nodes = []
         for n in self.nodes.values():
             entry = {
                 "id": n.id,
                 "kind": n.kind,
-                "inputs": [s.id if s else None for s in n.inputs],
+                "name": n.name,
+                "inputs": [[s.id, p] if s else None
+                           for s, p in zip(n.inputs, n.input_pins)],
                 "x": layout[n.id][0],
                 "y": layout[n.id][1],
             }
             if isinstance(n, Switch):
                 entry["state"] = n.state
             nodes.append(entry)
-        return {"nodes": nodes}
+        data = {"nodes": nodes}
+        if include_library:
+            data["components"] = self.library.to_dict()
+        return data
 
     @classmethod
-    def from_dict(cls, data):
-        circuit, layout = cls(), {}
+    def from_dict(cls, data, library=None):
+        library = library if library is not None else Library()
+        library.merge(data.get("components", {}))
+        circuit, layout = cls(library), {}
         for e in data["nodes"]:
             node = circuit.add(e["kind"], e["id"])
+            node.name = e.get("name", node.name)
             layout[node.id] = [e["x"], e["y"]]
             if isinstance(node, Switch):
                 node.state = bool(e.get("state", False))
         for e in data["nodes"]:
             dst = circuit.nodes[e["id"]]
-            for slot, src_id in enumerate(e["inputs"]):
-                if src_id is not None:
-                    circuit.connect(circuit.nodes[src_id], dst, slot)
+            for slot, ref in enumerate(e["inputs"]):
+                if ref is None:
+                    continue
+                src_id, pin = (ref, 0) if isinstance(ref, int) else ref
+                circuit.connect(circuit.nodes[src_id], dst, slot, pin)
         return circuit, layout
