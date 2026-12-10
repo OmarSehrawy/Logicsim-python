@@ -10,7 +10,8 @@ import json
 BUILTIN_CATEGORIES = [
     ("Basic Gates", ["AND", "OR", "NOT"]),
     ("Compound Gates", ["NAND", "NOR", "XOR", "XNOR"]),
-    ("Input / Output", ["SWITCH", "LAMP"]),
+    ("Adders", ["HALF ADDER", "FULL ADDER"]),
+    ("Input / Output", ["SWITCH", "MOMENTARY", "LAMP", "7-SEGMENT"]),
 ]
 
 
@@ -125,6 +126,33 @@ class XnorGate(base_gate):
         return sum(values) % 2 == 0
 
 
+class HalfAdder(base_gate):
+    """2-input, 2-output half adder: outputs (SUM, CARRY)."""
+    kind = "HALF ADDER"
+    max_inputs = 2
+    n_outputs = 2
+    input_names = ("A", "B")
+    output_names = ("SUM", "CARRY")
+
+    def compute(self, values):
+        a, b = bool(values[0]), bool(values[1])
+        return [a ^ b, a and b]
+
+
+class FullAdder(base_gate):
+    """3-input, 2-output full adder: outputs (SUM, COUT)."""
+    kind = "FULL ADDER"
+    max_inputs = 3
+    n_outputs = 2
+    input_names = ("A", "B", "CIN")
+    output_names = ("SUM", "COUT")
+
+    def compute(self, values):
+        a, b, cin = bool(values[0]), bool(values[1]), bool(values[2])
+        total = a + b + cin
+        return [total % 2 == 1, total >= 2]
+
+
 # ------------------------------------------------- sources and sinks
 
 class Switch(base_gate):
@@ -143,6 +171,11 @@ class Switch(base_gate):
         return self.state
 
 
+class MomentarySwitch(Switch):
+    """Push-button input: active (1) only while pressed, returns to 0 on release."""
+    kind = "MOMENTARY"
+
+
 class Lamp(base_gate):
     """Output terminal: lit when its input is 1."""
     kind = "LAMP"
@@ -153,8 +186,22 @@ class Lamp(base_gate):
         return values[0]
 
 
+class SevenSegment(base_gate):
+    """7-segment display output: inputs A-G control segments A-G."""
+    kind = "7-SEGMENT"
+    max_inputs = 7
+    n_outputs = 0
+    input_names = ("A", "B", "C", "D", "E", "F", "G")
+
+    def compute(self, values):
+        return [bool(v) for v in values]
+
+
 GATE_TYPES = [AndGate, OrGate, NotGate, NandGate, NorGate, XorGate, XnorGate]
-NODE_TYPES = {cls.kind: cls for cls in GATE_TYPES + [Switch, Lamp]}
+NODE_TYPES = {
+    cls.kind: cls
+    for cls in GATE_TYPES + [HalfAdder, FullAdder, Switch, MomentarySwitch, Lamp, SevenSegment]
+}
 GATE_KINDS = [cls.kind for cls in GATE_TYPES]
 
 
@@ -271,7 +318,16 @@ class Circuit:
     def add(self, kind, node_id=None):
         node_id = node_id or self._next_id
         self._next_id = max(self._next_id, node_id + 1)
-        name = self._unique_name({"SWITCH": "IN", "LAMP": "OUT"}.get(kind, kind))
+        name = self._unique_name(
+            {
+                "SWITCH": "IN",
+                "MOMENTARY": "BTN",
+                "LAMP": "OUT",
+                "7-SEGMENT": "SEG",
+                "HALF ADDER": "HA",
+                "FULL ADDER": "FA",
+            }.get(kind, kind)
+        )
         if kind in NODE_TYPES:
             node = NODE_TYPES[kind](name)
         else:
