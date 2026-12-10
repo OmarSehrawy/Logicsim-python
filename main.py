@@ -3,6 +3,7 @@
 Nothing in this file knows about tkinter or drawing. The GUI (view.py) only
 talks to it through `Circuit`, `Library` and the node classes below.
 """
+import itertools
 import json
 
 # Picker categories for the built-in parts (custom parts add their own).
@@ -212,12 +213,8 @@ class Library:
         if name.lower() in taken:
             raise ValueError(f"A component called '{name}' already exists")
 
-        def ordered(cls):
-            nodes = [n for n in circuit.nodes.values() if isinstance(n, cls)]
-            nodes.sort(key=lambda n: (layout[n.id][1], layout[n.id][0]))
-            return [n.id for n in nodes]
-
-        input_ids, output_ids = ordered(Switch), ordered(Lamp)
+        switches, lamps = circuit.terminals(layout)
+        input_ids, output_ids = [n.id for n in switches], [n.id for n in lamps]
         if not input_ids:
             raise ValueError("Add at least one SWITCH - it becomes an input of the new gate")
         if not output_ids:
@@ -309,6 +306,42 @@ class Circuit:
     def _depends_on(self, node, target):
         return any(s is target or (s and self._depends_on(s, target))
                    for s in node.inputs)
+
+    def terminals(self, layout):
+        """(switches, lamps), each ordered top to bottom by position in `layout`."""
+        def ordered(cls):
+            nodes = [n for n in self.nodes.values() if isinstance(n, cls)]
+            return sorted(nodes, key=lambda n: (layout[n.id][1], layout[n.id][0]))
+        return ordered(Switch), ordered(Lamp)
+
+    def truth_table(self, layout, max_inputs=10):
+        """Try every combination of the SWITCHes.
+
+        Returns (input names, output names, rows); each row is a pair
+        (input values, output values) of tuples of bools, in counting order
+        with the top switch as the most significant bit. Switch positions are
+        restored afterwards.
+        """
+        switches, lamps = self.terminals(layout)
+        if not switches:
+            raise ValueError("Add at least one SWITCH (an input) to the board")
+        if not lamps:
+            raise ValueError("Add at least one LAMP (an output) to the board")
+        if len(switches) > max_inputs:
+            raise ValueError(f"{len(switches)} inputs is too many for a table "
+                             f"(the limit is {max_inputs})")
+        saved = [s.state for s in switches]
+        rows = []
+        try:
+            for combo in itertools.product([False, True], repeat=len(switches)):
+                for switch, value in zip(switches, combo):
+                    switch.state = value
+                memo = {}
+                rows.append((combo, tuple(l.evaluate_all(memo)[0] for l in lamps)))
+        finally:
+            for switch, state in zip(switches, saved):
+                switch.state = state
+        return [s.name for s in switches], [l.name for l in lamps], rows
 
     def evaluate_all(self):
         """{node id: [output values]} for every node."""

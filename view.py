@@ -3,7 +3,7 @@
 Layout, matching the sketch:
 
     +----------------------------------------------------+
-    | New File  Open File  Save File  Create Gate        |   <- menu bar
+    | New File  Open File  Save File  Create Gate  ...   |   <- menu bar
     +-----------------+----------------------------------+
     | v Basic Gates   |                                  |
     |     AND         |                                  |
@@ -21,13 +21,16 @@ files in assests/, so the pin positions match those drawings. Custom gates are
 drawn as labelled boxes.
 
 Mouse:
-    pick a part in the list, then click the canvas   place it
+    pick a part in the list, then click the canvas   place it (Esc or right-click cancels)
     drag a node                        move it
     drag from an output dot to an input dot   draw a wire
     drag from a wired input dot        pick the wire up again
     click a SWITCH                     toggle 0/1
     right-click a node                 Rename / Delete menu
     right-click an input dot           remove its wire
+
+Truth Table: tries every combination of the SWITCHes on the board and lists
+what the LAMPs show (switches are read top to bottom, lamps likewise).
 
 Create Gate: build a circuit out of gates, SWITCH terminals (= inputs) and
 LAMP terminals (= outputs), name the terminals, then press "Create Gate". The
@@ -211,6 +214,37 @@ class ComponentDialog(tk.Toplevel):
         self.destroy()
 
 
+class TruthTableWindow(tk.Toplevel):
+    """Read-only table of every switch combination and the resulting lamps."""
+
+    def __init__(self, parent, input_names, output_names, rows):
+        super().__init__(parent)
+        self.title("Truth Table")
+        self.geometry("+%d+%d" % (parent.winfo_rootx() + 60, parent.winfo_rooty() + 60))
+
+        n_in = len(input_names)
+        # one column per input, a thin spacer, then one column per output
+        headings = list(input_names) + [""] + list(output_names)
+        ids = [f"c{i}" for i in range(len(headings))]
+        tree = ttk.Treeview(self, columns=ids, show="headings",
+                            height=min(len(rows), 16), selectmode="none")
+        for i, (cid, text) in enumerate(zip(ids, headings)):
+            spacer = i == n_in
+            tree.heading(cid, text=text)
+            tree.column(cid, width=14 if spacer else max(60, 9 * len(text) + 20),
+                        anchor="center", stretch=not spacer)
+        tree.tag_configure("odd", background="#f3f3f3")
+        for k, (ins, outs) in enumerate(rows):
+            values = [int(v) for v in ins] + [""] + [int(v) for v in outs]
+            tree.insert("", "end", values=values, tags=("odd",) if k % 2 else ())
+
+        scroll = ttk.Scrollbar(self, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.bind("<Escape>", lambda e: self.destroy())
+
+
 # ------------------------------------------------------------------ app
 
 class App(tk.Tk):
@@ -236,7 +270,8 @@ class App(tk.Tk):
                           ("Open File", self.open_file),
                           ("Save File", self.save_file),
                           ("Create Gate", self.create_gate),
-                          ("Clear Board", self.clear_board)):
+                          ("Clear Board", self.clear_board),
+                          ("Truth Table", self.show_truth_table)):
             tk.Button(menubar, text=text, command=cmd, relief="flat",
                       bg="white", activebackground="#e6e6e6",
                       padx=10, pady=6).pack(side="left")
@@ -339,6 +374,15 @@ class App(tk.Tk):
         self.circuit, self.layout = Circuit(self.library), {}
         self.arm(None)
         self.redraw()
+
+    def show_truth_table(self):
+        """Truth table of the board: SWITCHes are the inputs, LAMPs the outputs."""
+        try:
+            inputs, outputs, rows = self.circuit.truth_table(self.layout)
+        except ValueError as exc:
+            messagebox.showinfo("Truth Table", str(exc))
+            return
+        TruthTableWindow(self, inputs, outputs, rows)
 
     # ---- file menu
 
@@ -461,6 +505,9 @@ class App(tk.Tk):
         self.redraw()
 
     def on_right_click(self, e):
+        if self.placing:                             # cancel a pending placement
+            self.arm(None)
+            return
         port = self.port_at(e.x, e.y)
         if port and port[0] == "in":
             self.circuit.disconnect(port[1], port[2])
