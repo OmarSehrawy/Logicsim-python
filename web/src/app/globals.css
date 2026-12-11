@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --bg-canvas: #fafbfd;
+  --bg-chrome: #f2f4f8;
+  --bg-surface: #ffffff;
+  --bg-hover: #e5e9f2;
+  --bg-active: #dce7fc;
+  --bg-danger-active: #fde4e4;
+  --border-subtle: #d0d7e2;
+  --border-strong: #9aa6b8;
+  --text-primary: #151b26;
+  --text-secondary: #515e73;
+  --text-accent: #1b64d8;
+  --text-ok: #128a42;
+  --text-err: #c62828;
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #12151b;
+  --bg-chrome: #181c24;
+  --bg-surface: #1f242f;
+  --bg-hover: #272e3c;
+  --bg-active: #203960;
+  --bg-danger-active: #4c2027;
+  --border-subtle: #2b3240;
+  --border-strong: #434d61;
+  --text-primary: #e4e9f2;
+  --text-secondary: #8c98ad;
+  --text-accent: #589dff;
+  --text-ok: #34d068;
+  --text-err: #ff6b6b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  user-select: none;
+}
+
+input,
+textarea,
+select {
+  user-select: text;
+}
+
+/* Custom subtle scrollbars for schematic sidebar & modals */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-secondary);
+}

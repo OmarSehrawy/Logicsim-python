@@ -44,3 +44,15 @@ Or run the standalone Windows executable at `dist/LogicGateSimulator-v2.exe`.
 ```
 python -m PyInstaller --noconfirm --onefile --windowed --icon assets/icon.ico --add-data "assets/icon.ico;assets" --add-data "assets/icon.png;assets" --name LogicGateSimulator-v2 view.py
 ```
+
+## Full-Stack Web App (Next.js — No Signup)
+
+A full-stack Next.js App Router version lives in `web/` with SQLite persistence (`node:sqlite`), shareable circuit links (`/c/[id]`), persistent custom IC component library, starter templates, server-side simulation & truth-table APIs, and 100% `.json` compatibility with `view.py`.
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+Open `http://localhost:3000` — no account or login required.
