@@ -18,11 +18,10 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from main import (
     Circuit,
     CustomGate,
-    FullAdder,
-    HalfAdder,
     Lamp,
     Library,
     MomentarySwitch,
+    ParametricGate,
     SevenSegment,
     Switch,
 )
@@ -184,16 +183,23 @@ def style(node):
         return "lamp"
     if isinstance(node, SevenSegment):
         return "sevenseg"
-    if isinstance(node, (CustomGate, HalfAdder, FullAdder)):
+    if isinstance(node, (CustomGate, ParametricGate)):
         return "ic"
     return "gate"
+
+
+def ic_title(node):
+    if isinstance(node, ParametricGate):
+        return f"{node.kind} ({node.bits}-bit)"
+    return node.kind
 
 
 def ic_size(node):
     rows = max(len(node.inputs), node.n_outputs, 1)
     longest_in = max((len(n) for n in node.input_names), default=0)
     longest_out = max((len(n) for n in node.output_names), default=0)
-    w_raw = max(100, 6 * (longest_in + longest_out) + 40, 8 * len(node.kind) + 24)
+    title = ic_title(node)
+    w_raw = max(100, 6 * (longest_in + longest_out) + 40, 8 * len(title) + 24)
     w = ((w_raw + GRID_SIZE - 1) // GRID_SIZE) * GRID_SIZE
     h = (rows + 2) * GRID_SIZE
     return w, h
@@ -489,6 +495,109 @@ class CommentDialog(tk.Toplevel):
         self.destroy()
 
 
+class BitsDialog(tk.Toplevel):
+    """Dialog to change the bit width of a ParametricGate. Sets .result."""
+
+    def __init__(self, parent, node, theme):
+        super().__init__(parent)
+        self.title("Set Bits")
+        self.transient(parent)
+        self.resizable(False, False)
+        self.configure(bg=theme["panel_bg"])
+        self.node = node
+        self.result = None
+
+        tk.Label(
+            self, text=f"{node.kind} ({node.name})",
+            font=("Helvetica", 10, "bold"),
+            bg=theme["panel_bg"], fg=theme["text"],
+        ).pack(anchor="w", padx=12, pady=(10, 4))
+
+        row = tk.Frame(self, bg=theme["panel_bg"])
+        row.pack(fill="x", padx=12, pady=4)
+        tk.Label(
+            row, text=f"{node.bits_label} ({node.min_bits}\u2013{node.max_bits}):",
+            bg=theme["panel_bg"], fg=theme["text"],
+        ).pack(side="left")
+
+        self.var = tk.StringVar(value=str(node.bits))
+        self.spin = tk.Spinbox(
+            row, from_=node.min_bits, to=node.max_bits,
+            textvariable=self.var, width=5, justify="center",
+            bg=theme["entry_bg"], fg=theme["text"],
+            buttonbackground=theme["btn_bg"],
+            insertbackground=theme["text"],
+        )
+        self.spin.pack(side="right", padx=(10, 0))
+
+        self.preview = tk.Label(
+            self, text="", bg=theme["panel_bg"], fg=theme["muted"],
+        )
+        self.preview.pack(anchor="w", padx=12, pady=(2, 8))
+        self.var.trace_add("write", lambda *_: self._update_preview())
+        self._update_preview()
+
+        buttons = tk.Frame(self, bg=theme["panel_bg"])
+        buttons.pack(pady=(0, 10))
+        tk.Button(buttons, text="Apply", width=9, command=self._ok,
+                  bg=theme["btn_bg"], fg=theme["text"],
+                  activebackground=theme["btn_active"]).pack(side="left", padx=4)
+        tk.Button(buttons, text="Cancel", width=9, command=self.destroy,
+                  bg=theme["btn_bg"], fg=theme["text"],
+                  activebackground=theme["btn_active"]).pack(side="left", padx=4)
+        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self.destroy())
+
+        self.spin.focus_set()
+        self.spin.selection_range(0, "end")
+        self.grab_set()
+        self.wait_window()
+
+    def _parsed_bits(self):
+        try:
+            bits = int(self.var.get().strip())
+        except ValueError:
+            return None
+        if self.node.min_bits <= bits <= self.node.max_bits:
+            return bits
+        return None
+
+    def _update_preview(self):
+        bits = self._parsed_bits()
+        if bits is None:
+            self.preview.config(
+                text=f"Enter a whole number from {self.node.min_bits} to {self.node.max_bits}."
+            )
+            return
+        in_names, out_names = self.node.pins(bits)
+        kind = self.node.kind
+        if kind == "DECODER":
+            desc = f"{bits}-to-{2 ** bits} decoder"
+        elif kind == "ENCODER":
+            desc = f"{2 ** bits}-to-{bits} priority encoder"
+        elif kind == "MUX":
+            desc = f"{2 ** bits}-to-1 multiplexer"
+        elif kind == "DEMUX":
+            desc = f"1-to-{2 ** bits} demultiplexer"
+        else:
+            desc = f"{bits}-bit {kind.lower()}"
+        self.preview.config(
+            text=f"{desc} ({len(in_names)} in, {len(out_names)} out)"
+        )
+
+    def _ok(self):
+        bits = self._parsed_bits()
+        if bits is None:
+            messagebox.showerror(
+                "Set Bits",
+                f"{self.node.kind} supports {self.node.min_bits} to {self.node.max_bits} bits.",
+                parent=self,
+            )
+            return
+        self.result = bits
+        self.destroy()
+
+
 class TruthTableWindow(tk.Toplevel):
     """Read-only table of every switch combination and the resulting lamps."""
 
@@ -655,6 +764,11 @@ class App(tk.Tk):
                                     relief="flat", padx=9, pady=5)
         self.rename_btn.pack(side="left")
 
+        self.bits_btn = tk.Button(self.bar2, text="Set Bits",
+                                  command=self.set_bits_selected,
+                                  relief="flat", padx=9, pady=5)
+        self.bits_btn.pack(side="left")
+
         self.pen_color_btn = tk.Button(self.bar2, text="Ink: Auto",
                                        command=self.cycle_pen_color,
                                        relief="flat", padx=8, pady=5)
@@ -738,7 +852,8 @@ class App(tk.Tk):
         self.zoom_label.configure(bg=t["panel_bg"], fg=t["muted"])
 
         for btn in (self.menu_buttons + [
-            self.rename_btn, self.zoom_out_btn, self.zoom_reset_btn, self.zoom_in_btn
+            self.rename_btn, self.bits_btn, self.zoom_out_btn,
+            self.zoom_reset_btn, self.zoom_in_btn
         ]):
             btn.configure(bg=t["btn_bg"], fg=t["text"],
                           activebackground=t["btn_active"],
@@ -918,6 +1033,19 @@ class App(tk.Tk):
             self.rename(self.selected_node)
         else:
             self.say("Click a part to select it, then click Rename (or press F2)")
+
+    def set_bits_selected(self):
+        """Change bit width of the selected adder, encoder, decoder, or mux/demux."""
+        if self._typing_in_input():
+            return
+        node = self.selected_node
+        if node and node.id in self.circuit.nodes:
+            if isinstance(node, ParametricGate):
+                self.set_bits(node)
+            else:
+                self.say(f"'{node.name}' does not have a configurable bit width")
+        else:
+            self.say("Select an adder, encoder, decoder, mux, or demux, then click Set Bits")
 
     def set_tool(self, tool):
         self.tool = tool
@@ -1457,6 +1585,9 @@ class App(tk.Tk):
             menu = tk.Menu(self, tearoff=0)
             menu.add_command(label=f"Rename '{node.name}'...",
                              command=lambda: self.rename(node))
+            if isinstance(node, ParametricGate):
+                menu.add_command(label=f"Set Bits ({node.bits})...",
+                                 command=lambda: self.set_bits(node))
             menu.add_command(label="Delete", command=lambda: self.delete(node))
             self._popup(menu, e)
             return
@@ -1485,6 +1616,39 @@ class App(tk.Tk):
             self.say(str(exc))
         self.redraw()
 
+    def set_bits(self, node):
+        dlg = BitsDialog(self, node, self.theme)
+        if dlg.result is None or dlg.result == node.bits:
+            return
+        old_inputs = list(zip(node.inputs, node.input_pins))
+        old_paths = {
+            s: self.wire_paths.pop((node.id, s), None)
+            for s in range(len(node.inputs))
+        }
+        try:
+            self.circuit.set_bits(node, dlg.result)
+        except ValueError as exc:
+            for s, pts in old_paths.items():
+                if pts is not None:
+                    self.wire_paths[(node.id, s)] = pts
+            self.say(str(exc))
+            return
+        for slot, (src, pin) in enumerate(zip(node.inputs, node.input_pins)):
+            if src is not None and slot < len(old_inputs) and old_inputs[slot] == (src, pin):
+                if old_paths.get(slot):
+                    self.wire_paths[(node.id, slot)] = old_paths[slot]
+        for other in self.circuit.nodes.values():
+            for slot, src in enumerate(other.inputs):
+                if src is None:
+                    self.wire_paths.pop((other.id, slot), None)
+        if self.selected_wire:
+            dst_id, slot = self.selected_wire
+            dst = self.circuit.nodes.get(dst_id)
+            if not dst or not (0 <= slot < len(dst.inputs)) or dst.inputs[slot] is None:
+                self.selected_wire = None
+        self.say(f"{node.name} set to {node.bits}-bit", ok=True)
+        self.redraw()
+
     def delete(self, node):
         self.circuit.remove(node)
         del self.layout[node.id]
@@ -1509,6 +1673,8 @@ class App(tk.Tk):
         w, h = node_size(node)
         self.layout[node.id] = self._snap(wx - w / 2, wy - h / 2)
         self.selected_node = node
+        if isinstance(node, ParametricGate):
+            self.say("Right-click or click 'Set Bits' to change number of bits", ok=True)
         self.redraw()
 
     # ---- comments & strokes
@@ -1708,7 +1874,7 @@ class App(tk.Tk):
                            outline=t["ink"], width=lw)
         c.create_line(sx0, div_y, sx1, div_y, fill=t["ink"], width=max(1, round(self.zoom)))
         tx, ty = self.w2s(wx + w / 2, wy + TITLE_ROW / 2)
-        c.create_text(tx, ty, text=node.kind,
+        c.create_text(tx, ty, text=ic_title(node),
                       font=self._font(9, "bold"), fill=t["text"])
         for slot, label in enumerate(node.input_names):
             px, py = self.w2s(wx + 8, wy + ic_pin_y(len(node.inputs), rows, slot))
