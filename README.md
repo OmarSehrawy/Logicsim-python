@@ -1,44 +1,24 @@
-# Logic Gate Simulator (v2)
+# Logic Gate Simulator
 
-Isolated v2 copy of the drag-and-wire logic gate sandbox in Python and tkinter.
+A drag-and-wire logic gate sandbox in Python and tkinter (no extra libraries).
 
 ```
 python view.py
 ```
 
-Or run the standalone Windows executable at `dist/LogicGateSimulator-v2.exe`.
-
-- `main.py`: logic only (gates, adders, circuit, custom gates, 7-segment display). No tkinter.
+- `main.py`: logic only (gates, circuit, custom gates). No tkinter.
 - `view.py`: GUI only.
-- `assets/icon.ico` & `assets/icon.png`: custom application icon.
-- `components.json`: your custom gates, created automatically next to `view.py` (or next to the `.exe`).
+- `components.json`: your custom gates, created automatically.
 
 ## Controls
 
-- **Place**: pick a part in the list (including **HALF ADDER**, **FULL ADDER**, **MOMENTARY**, and **7-SEGMENT**), then click the canvas (`Esc` or right-click cancels). All parts and pins align cleanly to the 20px grid.
-- **Momentary Switch (`MOMENTARY`)**: outputs `1` while pressed down and returns to `0` on release.
-- **Half Adder (`HALF ADDER`) & Full Adder (`FULL ADDER`)**: multi-output arithmetic blocks (`A`, `B`, `CIN` -> `SUM`, `CARRY`/`COUT`).
-- **Rename Parts**: click a part and press **Rename** (or `F2`), double-click a part or its name label, or right-click -> **Rename**.
-- **Wire (draw through grid)**:
-  - **Drag** from an output dot through the grid to an input dot, OR
-  - **Click** an output dot, click grid intersections to route corners, and click an input dot to connect (`Esc` or right-click cancels).
-  - Drag from a wired input dot to pick a wire up.
-- **Delete Link**:
-  - Click a wire to select it, then click **Delete Link** (or press `Delete` / `Backspace`), OR
-  - Click **Delete Link** to enter delete mode and click any wire to delete that link, OR
-  - Right-click a wire or input dot and choose **Delete Link**.
-- **Zoom & Pan**:
-  - Scroll mouse wheel to zoom in/out at the cursor, or use `-` / `100%` / `+` in the toolbar.
-  - Drag with the **Pan** tool, middle-mouse button, or hold `Space` + left-drag to pan across the worktable.
-- **Snap**: toggle **Snap: ON / OFF** in the toolbar (defaults ON).
-- **Dark Mode**: toggle **Dark Mode / Light Mode** in the toolbar.
-- **Pen**: switch to **Pen** to draw freehand annotations on the canvas (use **Ink** to cycle colors; right-click a stroke to delete or clear strokes).
-- **Text Box**: switch to **Text Box** and click the canvas to add a multi-line comment (drag to move, double-click or right-click to edit/delete).
+- **Place**: pick a part in the list, then click the canvas (`Esc` or right-click cancels).
+- **Wire**: drag from an output dot to an input dot; drag from a wired input dot to pick the wire up.
+- **Switch**: click to toggle.
+- **Right-click** a part: rename or delete. On ADDER, DECODER, ENCODER, MUX and DEMUX it also offers **Set bits**; wires stay attached to pins that still exist. For all but ADDER the bit count is the number of address/select lines (2^n data lines); an ENCODER gives priority to the highest input. Right-click an input dot: remove its wire.
 - **Truth Table**: every switch combination and the resulting lamps.
-- **Clear Board**: empties the canvas (parts, wire routes, strokes, and comments).
+- **Clear Board**: empties the canvas.
 
-## Building the Windows `.exe`
+## Custom gates
 
-```
-python -m PyInstaller --noconfirm --onefile --windowed --icon assets/icon.ico --add-data "assets/icon.ico;assets" --add-data "assets/icon.png;assets" --name LogicGateSimulator-v2 view.py
-```
+Build a circuit with a SWITCH per input and a LAMP per output, name them, then press **Create Gate** and choose a name and category. The terminal names label the pins, ordered top to bottom. To remove a custom gate, delete its entry from `components.json`.

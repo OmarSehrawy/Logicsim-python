@@ -10,8 +10,10 @@ import json
 BUILTIN_CATEGORIES = [
     ("Basic Gates", ["AND", "OR", "NOT"]),
     ("Compound Gates", ["NAND", "NOR", "XOR", "XNOR"]),
-    ("Adders", ["HALF ADDER", "FULL ADDER"]),
-    ("Input / Output", ["SWITCH", "MOMENTARY", "LAMP", "7-SEGMENT"]),
+    ("Arithmetic", ["HALF ADDER", "ADDER"]),
+    ("Encoding", ["ENCODER", "DECODER"]),
+    ("Multiplexing", ["MUX", "DEMUX"]),
+    ("Input / Output", ["SWITCH", "LAMP"]),
 ]
 
 
@@ -126,8 +128,15 @@ class XnorGate(base_gate):
         return sum(values) % 2 == 0
 
 
+# ------------------------------------------- adders and bit-width blocks
+
+def _to_int(bits):
+    """Little-endian list of bools -> int."""
+    return sum(1 << i for i, b in enumerate(bits) if b)
+
+
 class HalfAdder(base_gate):
-    """2-input, 2-output half adder: outputs (SUM, CARRY)."""
+    """2-input, 2-output half adder."""
     kind = "HALF ADDER"
     max_inputs = 2
     n_outputs = 2
@@ -135,22 +144,108 @@ class HalfAdder(base_gate):
     output_names = ("SUM", "CARRY")
 
     def compute(self, values):
-        a, b = bool(values[0]), bool(values[1])
-        return [a ^ b, a and b]
+        a, b = values
+        return [a != b, a and b]
 
 
-class FullAdder(base_gate):
-    """3-input, 2-output full adder: outputs (SUM, COUT)."""
-    kind = "FULL ADDER"
-    max_inputs = 3
-    n_outputs = 2
-    input_names = ("A", "B", "CIN")
-    output_names = ("SUM", "COUT")
+class ParametricGate(base_gate):
+    """A block whose pin count follows a bit setting (see Circuit.set_bits).
+
+    Subclasses say how many bits they accept and name their pins for a given
+    width; `compute` then works on that many pins. Bit 0 is the least
+    significant one.
+    """
+    min_bits, max_bits, default_bits = 1, 4, 2
+    bits_label = "Bits"
+
+    def __init__(self, name, bits=None):
+        self.configure(self.default_bits if bits is None else bits)
+        super().__init__(name)
+
+    def pins(self, bits):
+        """(input names, output names) for this width."""
+        raise NotImplementedError("Subclasses should implement this method.")
+
+    def configure(self, bits):
+        if not self.min_bits <= bits <= self.max_bits:
+            raise ValueError(f"{self.kind} supports {self.min_bits} to "
+                             f"{self.max_bits} bits")
+        self.bits = bits
+        self.input_names, self.output_names = self.pins(bits)
+        self.max_inputs = len(self.input_names)
+        self.n_outputs = len(self.output_names)
+
+
+class Adder(ParametricGate):
+    """Ripple adder: A + B + CIN -> S (same width) and COUT. One bit = full adder."""
+    kind = "ADDER"
+    min_bits, max_bits, default_bits = 1, 8, 4
+    bits_label = "Bits per operand"
+
+    def pins(self, n):
+        return ([f"A{i}" for i in range(n)] + [f"B{i}" for i in range(n)] + ["CIN"],
+                [f"S{i}" for i in range(n)] + ["COUT"])
 
     def compute(self, values):
-        a, b, cin = bool(values[0]), bool(values[1]), bool(values[2])
-        total = a + b + cin
-        return [total % 2 == 1, total >= 2]
+        n = self.bits
+        total = _to_int(values[:n]) + _to_int(values[n:2 * n]) + int(values[2 * n])
+        return [bool((total >> i) & 1) for i in range(n + 1)]
+
+
+class Decoder(ParametricGate):
+    """n address bits -> 2**n lines; only the addressed line is 1."""
+    kind = "DECODER"
+    bits_label = "Address bits"
+
+    def pins(self, n):
+        return [f"A{i}" for i in range(n)], [f"D{k}" for k in range(2 ** n)]
+
+    def compute(self, values):
+        index = _to_int(values)
+        return [k == index for k in range(2 ** self.bits)]
+
+
+class Encoder(ParametricGate):
+    """Priority encoder: 2**n lines -> n-bit number of the highest line that is 1.
+
+    V (valid) is 1 when any input is 1.
+    """
+    kind = "ENCODER"
+    bits_label = "Output bits"
+
+    def pins(self, n):
+        return [f"I{k}" for k in range(2 ** n)], [f"Y{i}" for i in range(n)] + ["V"]
+
+    def compute(self, values):
+        active = [k for k, v in enumerate(values) if v]
+        top = max(active, default=0)
+        return [bool((top >> i) & 1) for i in range(self.bits)] + [bool(active)]
+
+
+class Mux(ParametricGate):
+    """Multiplexer: 2**n data inputs, n select bits, output = selected input."""
+    kind = "MUX"
+    bits_label = "Select bits"
+
+    def pins(self, n):
+        return ([f"D{k}" for k in range(2 ** n)] + [f"S{i}" for i in range(n)], ["Y"])
+
+    def compute(self, values):
+        lines = 2 ** self.bits
+        return [values[_to_int(values[lines:])]]
+
+
+class Demux(ParametricGate):
+    """Demultiplexer: routes D to the output chosen by the n select bits."""
+    kind = "DEMUX"
+    bits_label = "Select bits"
+
+    def pins(self, n):
+        return (["D"] + [f"S{i}" for i in range(n)], [f"Y{k}" for k in range(2 ** n)])
+
+    def compute(self, values):
+        index = _to_int(values[1:])
+        return [values[0] and k == index for k in range(2 ** self.bits)]
 
 
 # ------------------------------------------------- sources and sinks
@@ -171,11 +266,6 @@ class Switch(base_gate):
         return self.state
 
 
-class MomentarySwitch(Switch):
-    """Push-button input: active (1) only while pressed, returns to 0 on release."""
-    kind = "MOMENTARY"
-
-
 class Lamp(base_gate):
     """Output terminal: lit when its input is 1."""
     kind = "LAMP"
@@ -186,21 +276,10 @@ class Lamp(base_gate):
         return values[0]
 
 
-class SevenSegment(base_gate):
-    """7-segment display output: inputs A-G control segments A-G."""
-    kind = "7-SEGMENT"
-    max_inputs = 7
-    n_outputs = 0
-    input_names = ("A", "B", "C", "D", "E", "F", "G")
-
-    def compute(self, values):
-        return [bool(v) for v in values]
-
-
 GATE_TYPES = [AndGate, OrGate, NotGate, NandGate, NorGate, XorGate, XnorGate]
 NODE_TYPES = {
     cls.kind: cls
-    for cls in GATE_TYPES + [HalfAdder, FullAdder, Switch, MomentarySwitch, Lamp, SevenSegment]
+    for cls in GATE_TYPES + [HalfAdder, Adder, Decoder, Encoder, Mux, Demux, Switch, Lamp]
 }
 GATE_KINDS = [cls.kind for cls in GATE_TYPES]
 
@@ -287,7 +366,8 @@ class Library:
     def merge(self, defs):
         """Adopt definitions we don't have yet (existing ones win)."""
         for name, definition in defs.items():
-            self.defs.setdefault(name, definition)
+            if name.upper() not in NODE_TYPES:       # built-in names are taken
+                self.defs.setdefault(name, definition)
 
     def save(self, path):
         with open(path, "w") as f:
@@ -318,16 +398,9 @@ class Circuit:
     def add(self, kind, node_id=None):
         node_id = node_id or self._next_id
         self._next_id = max(self._next_id, node_id + 1)
-        name = self._unique_name(
-            {
-                "SWITCH": "IN",
-                "MOMENTARY": "BTN",
-                "LAMP": "OUT",
-                "7-SEGMENT": "SEG",
-                "HALF ADDER": "HA",
-                "FULL ADDER": "FA",
-            }.get(kind, kind)
-        )
+        prefixes = {"SWITCH": "IN", "LAMP": "OUT", "HALF ADDER": "HA", "ADDER": "ADD",
+                    "DECODER": "DEC", "ENCODER": "ENC"}
+        name = self._unique_name(prefixes.get(kind, kind))
         if kind in NODE_TYPES:
             node = NODE_TYPES[kind](name)
         else:
@@ -355,6 +428,31 @@ class Circuit:
         if src is dst or self._depends_on(src, dst):
             raise ValueError("That wire would create a feedback loop")
         dst.add_input(src, slot, pin)
+
+    def set_bits(self, node, bits):
+        """Change the width of a ParametricGate, keeping wires by pin name.
+
+        Wires on pins that still exist after the change stay connected (even if
+        the pin moved); wires on pins that disappear are removed.
+        """
+        if not isinstance(node, ParametricGate):
+            raise ValueError(f"{node.name} has no bit width to change")
+        old_out = node.output_names
+        old_in = dict(zip(node.input_names, zip(node.inputs, node.input_pins)))
+        node.configure(bits)                         # raises before changing anything
+        node.inputs = [None] * node.max_inputs
+        node.input_pins = [0] * node.max_inputs
+        for slot, name in enumerate(node.input_names):
+            if name in old_in:
+                node.inputs[slot], node.input_pins[slot] = old_in[name]
+        for other in self.nodes.values():
+            for slot, src in enumerate(other.inputs):
+                if src is node:
+                    name = old_out[other.input_pins[slot]]
+                    if name in node.output_names:
+                        other.input_pins[slot] = node.output_names.index(name)
+                    else:
+                        other.remove_input(slot)
 
     def disconnect(self, dst, slot):
         dst.remove_input(slot)
@@ -420,6 +518,8 @@ class Circuit:
             }
             if isinstance(n, Switch):
                 entry["state"] = n.state
+            if isinstance(n, ParametricGate):
+                entry["bits"] = n.bits
             nodes.append(entry)
         data = {"nodes": nodes}
         if include_library:
@@ -437,6 +537,8 @@ class Circuit:
             layout[node.id] = [e["x"], e["y"]]
             if isinstance(node, Switch):
                 node.state = bool(e.get("state", False))
+            if "bits" in e:
+                circuit.set_bits(node, e["bits"])
         for e in data["nodes"]:
             dst = circuit.nodes[e["id"]]
             for slot, ref in enumerate(e["inputs"]):
