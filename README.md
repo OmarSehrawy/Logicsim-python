@@ -8,16 +8,18 @@ python view.py
 
 Or run the standalone Windows executable at `dist/LogicGateSimulator-v2.exe`.
 
-- `main.py`: logic only (gates, adders, circuit, custom gates, 7-segment display). No tkinter.
+- `main.py`: logic only (gates, adders, encoders/decoders, mux/demux, circuit, custom gates, 7-segment display). No tkinter.
 - `view.py`: GUI only.
 - `assets/icon.ico` & `assets/icon.png`: custom application icon.
 - `components.json`: your custom gates, created automatically next to `view.py` (or next to the `.exe`).
 
 ## Controls
 
-- **Place**: pick a part in the list (including **HALF ADDER**, **FULL ADDER**, **MOMENTARY**, and **7-SEGMENT**), then click the canvas (`Esc` or right-click cancels). All parts and pins align cleanly to the 20px grid.
+- **Place**: pick a part in the list (including **HALF ADDER**, **FULL ADDER**, **ENCODER**, **DECODER**, **MUX**, **DEMUX**, **MOMENTARY**, and **7-SEGMENT**), then click the canvas (`Esc` or right-click cancels). All parts and pins align cleanly to the 20px grid.
 - **Momentary Switch (`MOMENTARY`)**: outputs `1` while pressed down and returns to `0` on release.
-- **Half Adder (`HALF ADDER`) & Full Adder (`FULL ADDER`)**: multi-output arithmetic blocks (`A`, `B`, `CIN` -> `SUM`, `CARRY`/`COUT`).
+- **Adders (`HALF ADDER`, `FULL ADDER`)**: configurable 1–8 bit arithmetic blocks (`A + B` -> `SUM`, `CARRY`; or `A + B + CIN` -> `SUM`, `COUT`).
+- **Encoders / Decoders (`ENCODER`, `DECODER`) & Mux / Demux (`MUX`, `DEMUX`)**: configurable 1–4 bit blocks (`2^n`-to-`n` priority encoder with valid `V`, `n`-to-`2^n` decoder, `2^n`-to-`1` multiplexer, `1`-to-`2^n` demultiplexer).
+- **Set Bits**: select an adder, encoder, decoder, mux, or demux and click **Set Bits** in the toolbar, or right-click it -> **Set Bits (...)**.
 - **Rename Parts**: click a part and press **Rename** (or `F2`), double-click a part or its name label, or right-click -> **Rename**.
 - **Wire (draw through grid)**:
   - **Drag** from an output dot through the grid to an input dot, OR
