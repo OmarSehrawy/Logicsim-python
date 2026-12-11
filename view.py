@@ -3,7 +3,9 @@
 Features:
 - Grid-aligned parts (gates, switches, momentary buttons, lamps, 7-segment, adders, custom ICs)
 - Interactive grid-routed wire drawing (drag or click corners through the grid)
-- Single-link deletion, part renaming (toolbar / F2 / double-click / right-click)
+- Select Box multi-selection (drag to select, move, or delete groups of parts, wires, comments, strokes)
+- Single-link deletion and Omni-Eraser (click or sweep across any part, wire, stroke, or comment)
+- Part renaming (toolbar / F2 / double-click / right-click)
 - Zoom in/out (mouse wheel & toolbar) and worktable panning (Pan tool / middle-drag / Space+drag)
 - Dark mode toggle, snap-to-grid toggle, pen annotation tool, text box comments
 - Custom logic-gate app icon
@@ -66,6 +68,7 @@ SEVENSEG_PIN_PITCH = GRID_SIZE
 PIN_SPACING = GRID_SIZE                  # IC / custom gate pin pitch on grid
 TITLE_ROW = GRID_SIZE                    # IC / custom gate title strip on grid
 PORT_HIT = 9
+ERASER_RADIUS = 10
 
 PEN_COLORS = [
     ("Auto", None),
@@ -354,6 +357,93 @@ def _point_to_segment_dist(px, py, ax, ay, bx, by):
         return math.hypot(px - ax, py - ay)
     t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
     return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _on_segment(px, py, qx, qy, rx, ry):
+    return min(px, qx) <= rx <= max(px, qx) and min(py, qy) <= ry <= max(py, qy)
+
+
+def _segments_intersect(a1, a2, b1, b2):
+    """Return True if segment a1-a2 intersects segment b1-b2."""
+    ax1, ay1 = a1
+    ax2, ay2 = a2
+    bx1, by1 = b1
+    bx2, by2 = b2
+    if max(ax1, ax2) < min(bx1, bx2) or max(bx1, bx2) < min(ax1, ax2):
+        return False
+    if max(ay1, ay2) < min(by1, by2) or max(by1, by2) < min(ay1, ay2):
+        return False
+    d1 = (bx2 - bx1) * (ay1 - by1) - (by2 - by1) * (ax1 - bx1)
+    d2 = (bx2 - bx1) * (ay2 - by1) - (by2 - by1) * (ax2 - bx1)
+    d3 = (ax2 - ax1) * (by1 - ay1) - (ay2 - ay1) * (bx1 - ax1)
+    d4 = (ax2 - ax1) * (by2 - ay1) - (ay2 - ay1) * (bx2 - ax1)
+    if ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and (
+        (d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)
+    ):
+        return True
+    if d1 == 0 and _on_segment(bx1, by1, bx2, by2, ax1, ay1):
+        return True
+    if d2 == 0 and _on_segment(bx1, by1, bx2, by2, ax2, ay2):
+        return True
+    if d3 == 0 and _on_segment(ax1, ay1, ax2, ay2, bx1, by1):
+        return True
+    if d4 == 0 and _on_segment(ax1, ay1, ax2, ay2, bx2, by2):
+        return True
+    return False
+
+
+def _segments_within(a1, a2, b1, b2, tol):
+    """Return True if minimum distance between segments a1-a2 and b1-b2 is <= tol."""
+    if _segments_intersect(a1, a2, b1, b2):
+        return True
+    return (
+        _point_to_segment_dist(a1[0], a1[1], b1[0], b1[1], b2[0], b2[1]) <= tol
+        or _point_to_segment_dist(a2[0], a2[1], b1[0], b1[1], b2[0], b2[1]) <= tol
+        or _point_to_segment_dist(b1[0], b1[1], a1[0], a1[1], a2[0], a2[1]) <= tol
+        or _point_to_segment_dist(b2[0], b2[1], a1[0], a1[1], a2[0], a2[1]) <= tol
+    )
+
+
+def _segment_intersects_rect(ax, ay, bx, by, rx0, ry0, rx1, ry1):
+    """Liang-Barsky segment vs axis-aligned rectangle intersection."""
+    dx, dy = bx - ax, by - ay
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, ax - rx0), (dx, rx1 - ax),
+                 (-dy, ay - ry0), (dy, ry1 - ay)):
+        if p == 0:
+            if q < 0:
+                return False
+        else:
+            r = q / p
+            if p < 0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
+
+
+def _rects_intersect(a, b):
+    """Return True if axis-aligned rectangles (x0, y0, x1, y1) overlap."""
+    return a[0] <= b[2] and a[2] >= b[0] and a[1] <= b[3] and a[3] >= b[1]
+
+
+def _polyline_intersects_rect(pts, rect):
+    """Return True if polyline `pts` intersects `rect` (x0, y0, x1, y1)."""
+    if not pts:
+        return False
+    if len(pts) == 1:
+        x, y = pts[0]
+        return rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]
+    return any(
+        _segment_intersects_rect(ax, ay, bx, by, *rect)
+        for (ax, ay), (bx, by) in zip(pts, pts[1:])
+    )
 
 
 def _simplify_orth(pts):
@@ -647,7 +737,7 @@ class App(tk.Tk):
         self._next_comment_id = 1
         self.path = None
         self.placing = None         # kind waiting for a canvas click
-        self.tool = "select"        # "select", "pan", "delete_link", "pen", or "text"
+        self.tool = "select"        # "select", "select_box", "pan", "delete_link", "omni_eraser", "pen", "text"
         self.pen_color_idx = 0
         self.snap_enabled = True
         self.dark_mode = False
@@ -656,10 +746,13 @@ class App(tk.Tk):
         self.pan_y = 0.0
         self._space_down = False
         self._pan_drag = None
+        self._eraser_pos = None
         self.drag = None
         self.wire_draft = None      # active click-through-grid wire draft
-        self.selected_wire = None   # (dst_id, slot) or None
-        self.selected_node = None   # node or None
+        self.selected_nodes = set()     # set of node ids
+        self.selected_wires = set()     # set of (dst_id, slot)
+        self.selected_comments = set()  # set of comment ids
+        self.selected_strokes = set()   # set of id(stroke)
 
         self.ttk_style = ttk.Style(self)
         self.ttk_style.theme_use("clam")
@@ -687,6 +780,46 @@ class App(tk.Tk):
     @property
     def theme(self):
         return THEMES["dark" if self.dark_mode else "light"]
+
+    @property
+    def selected_node(self):
+        if len(self.selected_nodes) == 1:
+            return self.circuit.nodes.get(next(iter(self.selected_nodes)))
+        return None
+
+    @selected_node.setter
+    def selected_node(self, node):
+        self.selected_nodes.clear()
+        if node is not None:
+            self.selected_nodes.add(node.id)
+
+    @property
+    def selected_wire(self):
+        if len(self.selected_wires) == 1:
+            return next(iter(self.selected_wires))
+        return None
+
+    @selected_wire.setter
+    def selected_wire(self, wire):
+        self.selected_wires.clear()
+        if wire is not None:
+            self.selected_wires.add(wire)
+
+    def _clear_selection(self):
+        self.selected_nodes.clear()
+        self.selected_wires.clear()
+        self.selected_comments.clear()
+        self.selected_strokes.clear()
+
+    def _has_selection(self):
+        return bool(
+            self.selected_nodes or self.selected_wires
+            or self.selected_comments or self.selected_strokes
+        )
+
+    def _selection_count(self):
+        return (len(self.selected_nodes) + len(self.selected_wires)
+                + len(self.selected_comments) + len(self.selected_strokes))
 
     # ---- world / screen transforms
 
@@ -747,8 +880,10 @@ class App(tk.Tk):
 
         self.tool_buttons = {}
         for key, label in (("select", "Select"),
+                           ("select_box", "Select Box"),
                            ("pan", "Pan"),
                            ("delete_link", "Delete Link"),
+                           ("omni_eraser", "Omni-Eraser"),
                            ("pen", "Pen"),
                            ("text", "Text Box")):
             cmd = self.on_delete_link_btn if key == "delete_link" else (
@@ -826,11 +961,14 @@ class App(tk.Tk):
         self.canvas.bind("<MouseWheel>", self.on_wheel)
         self.canvas.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, 1.15))
         self.canvas.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, 1 / 1.15))
+        self.canvas.bind("<Leave>", self._on_canvas_leave)
         self.canvas.bind("<Configure>", lambda e: self.redraw())
 
         self.bind("<Escape>", self._on_escape)
         self.bind("<Delete>", self._on_delete_key)
         self.bind("<BackSpace>", self._on_delete_key)
+        self.bind("<Control-a>", self._on_select_all)
+        self.bind("<Control-A>", self._on_select_all)
         self.bind("<F2>", lambda e: self.rename_selected())
         self.bind("<KeyPress-space>", self._on_space_down)
         self.bind("<KeyRelease-space>", self._on_space_up)
@@ -861,7 +999,9 @@ class App(tk.Tk):
 
         for key, btn in self.tool_buttons.items():
             active = self.tool == key
-            on_bg = t["btn_danger_on"] if key == "delete_link" else t["btn_on"]
+            on_bg = (t["btn_danger_on"]
+                     if key in ("delete_link", "omni_eraser")
+                     else t["btn_on"])
             btn.configure(bg=on_bg if active else t["btn_bg"],
                           fg=t["text"],
                           activebackground=t["btn_active"],
@@ -933,20 +1073,40 @@ class App(tk.Tk):
     def _on_escape(self, _event=None):
         self.arm(None)
         self.wire_draft = None
-        self.selected_wire = None
-        self.selected_node = None
+        self.drag = None
+        self._clear_selection()
         if self.tool != "select":
             self.set_tool("select")
         else:
+            self.say("")
             self.redraw()
 
     def _on_delete_key(self, _event=None):
         if self._typing_in_input():
             return
-        if self.selected_wire:
-            self._delete_wire(*self.selected_wire)
-        elif self.selected_node:
-            self.delete(self.selected_node)
+        if self._has_selection():
+            self._delete_selection()
+
+    def _on_select_all(self, _event=None):
+        if self._typing_in_input():
+            return
+        self._clear_selection()
+        self.selected_nodes.update(self.circuit.nodes.keys())
+        for dst in self.circuit.nodes.values():
+            for slot, src in enumerate(dst.inputs):
+                if src:
+                    self.selected_wires.add((dst.id, slot))
+        self.selected_comments.update(c["id"] for c in self.comments)
+        self.selected_strokes.update(id(s) for s in self.strokes)
+        if self._has_selection():
+            self._announce_selection()
+        self.redraw()
+        return "break"
+
+    def _on_canvas_leave(self, _event=None):
+        if self._eraser_pos is not None:
+            self._eraser_pos = None
+            self.redraw()
 
     def _on_space_down(self, _event=None):
         if self._typing_in_input() or self._space_down:
@@ -964,8 +1124,10 @@ class App(tk.Tk):
     def _restore_cursor(self):
         cursors = {
             "select": "crosshair" if self.placing else "",
+            "select_box": "crosshair",
             "pan": "fleur",
             "delete_link": "X_cursor",
+            "omni_eraser": "crosshair",
             "pen": "pencil",
             "text": "xterm",
         }
@@ -1019,9 +1181,12 @@ class App(tk.Tk):
     # ---- toolbar toggles
 
     def on_delete_link_btn(self):
-        """Delete the currently selected link, or toggle Delete Link tool mode."""
-        if self.selected_wire:
-            self._delete_wire(*self.selected_wire)
+        """Delete the currently selected link(s), or toggle Delete Link tool mode."""
+        if self.selected_wires:
+            for dst_id, slot in list(self.selected_wires):
+                self._delete_wire(dst_id, slot, redraw=False)
+            self.say("Link deleted", ok=True)
+            self.redraw()
             return
         self.set_tool("select" if self.tool == "delete_link" else "delete_link")
 
@@ -1029,14 +1194,21 @@ class App(tk.Tk):
         """Rename the currently selected part, or prompt how to select one."""
         if self._typing_in_input():
             return
-        if self.selected_node and self.selected_node.id in self.circuit.nodes:
-            self.rename(self.selected_node)
+        if len(self.selected_nodes) == 1:
+            node = self.selected_node
+            if node:
+                self.rename(node)
+        elif len(self.selected_nodes) > 1:
+            self.say("Select a single part to rename it")
         else:
             self.say("Click a part to select it, then click Rename (or press F2)")
 
     def set_bits_selected(self):
         """Change bit width of the selected adder, encoder, decoder, or mux/demux."""
         if self._typing_in_input():
+            return
+        if len(self.selected_nodes) > 1:
+            self.say("Select a single part to change its bit width")
             return
         node = self.selected_node
         if node and node.id in self.circuit.nodes:
@@ -1050,15 +1222,19 @@ class App(tk.Tk):
     def set_tool(self, tool):
         self.tool = tool
         self.wire_draft = None
+        self.drag = None
+        self._eraser_pos = None
         if tool != "select":
             self.arm(None)
-            self.selected_wire = None
-            self.selected_node = None
+        if tool not in ("select", "select_box"):
+            self._clear_selection()
         self._restore_cursor()
         hints = {
             "select": "",
+            "select_box": "Select Box: drag to select items, drag selected to move (Shift adds, Esc clears)",
             "pan": "Pan: drag anywhere to move across the worktable (Esc exits)",
             "delete_link": "Delete Link: click any wire to delete it (Esc exits)",
+            "omni_eraser": "Omni-Eraser: click or drag across parts, wires, strokes, or comments to erase (Esc exits)",
             "pen": "Pen: drag to draw, right-click stroke to delete (Esc exits)",
             "text": "Text Box: click canvas to add comment (Esc exits)",
         }
@@ -1108,8 +1284,7 @@ class App(tk.Tk):
         picked = self.tree.selection()
         if picked and not picked[0].startswith("cat:"):
             if self.tool != "select":
-                self.tool = "select"
-                self._apply_theme()
+                self.set_tool("select")
             self.arm(picked[0])
 
     def arm(self, kind):
@@ -1163,8 +1338,9 @@ class App(tk.Tk):
         self.comments = []
         self._comment_boxes = {}
         self.wire_draft = None
-        self.selected_wire = None
-        self.selected_node = None
+        self.drag = None
+        self._eraser_pos = None
+        self._clear_selection()
         self.arm(None)
         self.redraw()
 
@@ -1237,8 +1413,9 @@ class App(tk.Tk):
         self._next_comment_id = max((c["id"] for c in self.comments), default=0) + 1
         self._comment_boxes = {}
         self.wire_draft = None
-        self.selected_wire = None
-        self.selected_node = None
+        self.drag = None
+        self._eraser_pos = None
+        self._clear_selection()
         self.reset_view()
         self.arm(None)
         self._update_title()
@@ -1323,7 +1500,245 @@ class App(tk.Tk):
                     return idx
         return None
 
-    # ---- wire operations
+    # ---- wire, selection & eraser operations
+
+    def _node_rect(self, node):
+        nx, ny = self.layout[node.id]
+        x0, y0, x1, y1 = node_box(node)
+        return (nx + x0, ny + y0, nx + x1, ny + y1)
+
+    def _items_in_box(self, x0, y0, x1, y1):
+        rect = (x0, y0, x1, y1)
+        nodes = {
+            node.id for node in self.circuit.nodes.values()
+            if _rects_intersect(self._node_rect(node), rect)
+        }
+        wires = set()
+        for dst in self.circuit.nodes.values():
+            for slot, src in enumerate(dst.inputs):
+                if src and _polyline_intersects_rect(self._wire_points(dst, slot), rect):
+                    wires.add((dst.id, slot))
+        comments = {
+            c["id"] for c in self.comments
+            if (box := self._comment_boxes.get(c["id"])) and _rects_intersect(box, rect)
+        }
+        strokes = {
+            id(s) for s in self.strokes
+            if _polyline_intersects_rect(s["points"], rect)
+        }
+        return nodes, wires, comments, strokes
+
+    def _announce_selection(self):
+        parts = []
+        if self.selected_nodes:
+            n = len(self.selected_nodes)
+            parts.append(f"{n} part{'s' if n != 1 else ''}")
+        if self.selected_wires:
+            n = len(self.selected_wires)
+            parts.append(f"{n} link{'s' if n != 1 else ''}")
+        if self.selected_comments:
+            n = len(self.selected_comments)
+            parts.append(f"{n} comment{'s' if n != 1 else ''}")
+        if self.selected_strokes:
+            n = len(self.selected_strokes)
+            parts.append(f"{n} stroke{'s' if n != 1 else ''}")
+        if parts:
+            self.say(f"Selected {', '.join(parts)} — drag to move or press Delete", ok=True)
+        else:
+            self.say("")
+
+    def _start_select_box(self, wx, wy, additive):
+        if not additive:
+            self._clear_selection()
+        self.drag = {
+            "mode": "select_box",
+            "start": (wx, wy),
+            "end": (wx, wy),
+            "press_pos": (wx, wy),
+            "moved": False,
+            "additive": additive,
+            "base_nodes": set(self.selected_nodes),
+            "base_wires": set(self.selected_wires),
+            "base_comments": set(self.selected_comments),
+            "base_strokes": set(self.selected_strokes),
+        }
+
+    def _start_move_group(self, wx, wy, anchor_pos, anchor_node=None):
+        init_nodes = {
+            nid: list(self.layout[nid])
+            for nid in self.selected_nodes if nid in self.layout
+        }
+        init_comments = {
+            c["id"]: (c["x"], c["y"])
+            for c in self.comments if c["id"] in self.selected_comments
+        }
+        init_strokes = {
+            id(s): [list(p) for p in s["points"]]
+            for s in self.strokes if id(s) in self.selected_strokes
+        }
+        init_wire_paths = {}
+        for (dst_id, slot), pts in self.wire_paths.items():
+            if dst_id in self.selected_nodes and pts:
+                dst = self.circuit.nodes.get(dst_id)
+                if dst and 0 <= slot < len(dst.inputs):
+                    src = dst.inputs[slot]
+                    if src and src.id in self.selected_nodes:
+                        init_wire_paths[(dst_id, slot)] = [list(p) for p in pts]
+        self.drag = {
+            "mode": "move_group",
+            "moved": False,
+            "press_pos": (wx, wy),
+            "dx": wx - anchor_pos[0],
+            "dy": wy - anchor_pos[1],
+            "anchor_pos": tuple(anchor_pos),
+            "anchor_node": anchor_node,
+            "init_nodes": init_nodes,
+            "init_comments": init_comments,
+            "init_strokes": init_strokes,
+            "init_wire_paths": init_wire_paths,
+        }
+
+    def _apply_group_move(self, d, wx, wy):
+        if d["init_nodes"] or d["init_comments"]:
+            tx, ty = self._snap(wx - d["dx"], wy - d["dy"])
+        else:
+            tx, ty = wx - d["dx"], wy - d["dy"]
+        mdx = tx - d["anchor_pos"][0]
+        mdy = ty - d["anchor_pos"][1]
+        for nid, (ix, iy) in d["init_nodes"].items():
+            self.layout[nid] = [ix + mdx, iy + mdy]
+        for c in self.comments:
+            if c["id"] in d["init_comments"]:
+                ix, iy = d["init_comments"][c["id"]]
+                c["x"], c["y"] = ix + mdx, iy + mdy
+        for s in self.strokes:
+            if id(s) in d["init_strokes"]:
+                s["points"] = [[px + mdx, py + mdy] for px, py in d["init_strokes"][id(s)]]
+        for key, pts in d["init_wire_paths"].items():
+            self.wire_paths[key] = [[px + mdx, py + mdy] for px, py in pts]
+
+    def _remove_node_no_redraw(self, node):
+        self.circuit.remove(node)
+        self.layout.pop(node.id, None)
+        for key in [k for k in self.wire_paths if k[0] == node.id]:
+            del self.wire_paths[key]
+        for dst in self.circuit.nodes.values():
+            for slot, src in enumerate(dst.inputs):
+                if src is None:
+                    self.wire_paths.pop((dst.id, slot), None)
+        self.selected_nodes.discard(node.id)
+        for key in [k for k in self.selected_wires if k[0] == node.id or (
+                (dst := self.circuit.nodes.get(k[0])) is None
+                or not (0 <= k[1] < len(dst.inputs))
+                or dst.inputs[k[1]] is None)]:
+            self.selected_wires.discard(key)
+
+    def _delete_selection(self):
+        if not self._has_selection():
+            return
+        nodes_to_del = [self.circuit.nodes[nid] for nid in list(self.selected_nodes)
+                        if nid in self.circuit.nodes]
+        wires_to_del = list(self.selected_wires)
+        comment_ids = set(self.selected_comments)
+        stroke_ids = set(self.selected_strokes)
+
+        for dst_id, slot in wires_to_del:
+            dst = self.circuit.nodes.get(dst_id)
+            if dst and 0 <= slot < len(dst.inputs) and dst.inputs[slot]:
+                self.circuit.disconnect(dst, slot)
+            self.wire_paths.pop((dst_id, slot), None)
+        for node in nodes_to_del:
+            self._remove_node_no_redraw(node)
+        if comment_ids:
+            self.comments = [c for c in self.comments if c["id"] not in comment_ids]
+        if stroke_ids:
+            self.strokes = [s for s in self.strokes if id(s) not in stroke_ids]
+
+        self._clear_selection()
+        self.say("Selection deleted", ok=True)
+        self.redraw()
+
+    def _eraser_target(self, wx, wy):
+        stroke_idx = self.stroke_at(wx, wy, tol=ERASER_RADIUS)
+        if stroke_idx is not None:
+            return ("stroke", stroke_idx)
+        comment = self.comment_at(wx, wy)
+        if comment:
+            return ("comment", comment)
+        node = self.node_at(wx, wy)
+        if node:
+            return ("node", node)
+        hit = self.wire_at(wx, wy, tol=ERASER_RADIUS)
+        if hit:
+            return ("wire", (hit[0].id, hit[1]))
+        port = self.port_at(wx, wy)
+        if port and port[0] == "in" and port[1].inputs[port[2]]:
+            return ("wire", (port[1].id, port[2]))
+        return None
+
+    def _erase_at_point(self, wx, wy):
+        target = self._eraser_target(wx, wy)
+        if not target:
+            return 0
+        kind, obj = target
+        if kind == "stroke":
+            s = self.strokes.pop(obj)
+            self.selected_strokes.discard(id(s))
+        elif kind == "comment":
+            if obj in self.comments:
+                self.comments.remove(obj)
+                self.selected_comments.discard(obj["id"])
+        elif kind == "node":
+            self._remove_node_no_redraw(obj)
+        elif kind == "wire":
+            self._delete_wire(obj[0], obj[1], redraw=False)
+        return 1
+
+    def _erase_along_segment(self, a, b):
+        wtol = ERASER_RADIUS / self.zoom
+        erased = 0
+
+        kept_strokes = []
+        for s in self.strokes:
+            pts = s["points"]
+            if len(pts) == 1:
+                hit = _point_to_segment_dist(pts[0][0], pts[0][1], a[0], a[1], b[0], b[1]) <= wtol
+            else:
+                hit = any(_segments_within(a, b, p0, p1, wtol) for p0, p1 in zip(pts, pts[1:]))
+            if hit:
+                self.selected_strokes.discard(id(s))
+                erased += 1
+            else:
+                kept_strokes.append(s)
+        self.strokes = kept_strokes
+
+        kept_comments = []
+        for c in self.comments:
+            box = self._comment_boxes.get(c["id"])
+            if box and _segment_intersects_rect(a[0], a[1], b[0], b[1], *box):
+                self.selected_comments.discard(c["id"])
+                erased += 1
+            else:
+                kept_comments.append(c)
+        self.comments = kept_comments
+
+        for node in list(self.circuit.nodes.values()):
+            if _segment_intersects_rect(a[0], a[1], b[0], b[1], *self._node_rect(node)):
+                self._remove_node_no_redraw(node)
+                erased += 1
+
+        for dst in list(self.circuit.nodes.values()):
+            for slot, src in enumerate(dst.inputs):
+                if not src:
+                    continue
+                pts = self._wire_points(dst, slot)
+                if any(_segments_within(a, b, p0, p1, wtol) for p0, p1 in zip(pts, pts[1:])):
+                    self.circuit.disconnect(dst, slot)
+                    self.wire_paths.pop((dst.id, slot), None)
+                    self.selected_wires.discard((dst.id, slot))
+                    erased += 1
+
+        return erased
 
     def _finish_wire(self, src, pin, dst, slot, full_path):
         try:
@@ -1333,21 +1748,25 @@ class App(tk.Tk):
             return
         simplified = _simplify_orth(full_path)
         self.wire_paths[(dst.id, slot)] = simplified[1:-1] if len(simplified) > 2 else []
-        self.selected_wire = None
+        self._clear_selection()
 
-    def _delete_wire(self, dst_id, slot):
+    def _delete_wire(self, dst_id, slot, redraw=True):
         dst = self.circuit.nodes.get(dst_id)
         if dst and 0 <= slot < len(dst.inputs):
             self.circuit.disconnect(dst, slot)
         self.wire_paths.pop((dst_id, slot), None)
-        if self.selected_wire == (dst_id, slot):
-            self.selected_wire = None
-        self.say("Link deleted", ok=True)
-        self.redraw()
+        self.selected_wires.discard((dst_id, slot))
+        if redraw:
+            self.say("Link deleted", ok=True)
+            self.redraw()
 
     # ---- mouse
 
     def on_hover(self, e):
+        if self.tool == "omni_eraser" and not self.drag and not self._pan_drag:
+            self._eraser_pos = self.s2w(e.x, e.y)
+            self.redraw()
+            return
         if not self.wire_draft:
             return
         wx, wy = self.s2w(e.x, e.y)
@@ -1360,6 +1779,7 @@ class App(tk.Tk):
             return
 
         wx, wy = self.s2w(e.x, e.y)
+        shift = bool(e.state & 0x0001)
 
         if self.tool == "pen":
             _, color = PEN_COLORS[self.pen_color_idx]
@@ -1378,6 +1798,35 @@ class App(tk.Tk):
             port = self.port_at(wx, wy)
             if port and port[0] == "in" and port[1].inputs[port[2]]:
                 self._delete_wire(port[1].id, port[2])
+            return
+
+        if self.tool == "omni_eraser":
+            self._eraser_pos = (wx, wy)
+            count = self._erase_at_point(wx, wy)
+            self.drag = {
+                "mode": "omni_eraser",
+                "press_pos": (wx, wy),
+                "last": (wx, wy),
+                "moved": False,
+                "count": count,
+                "trail": [(wx, wy)],
+            }
+            if count:
+                self.say("Erased 1 item", ok=True)
+            self.redraw()
+            return
+
+        if self.tool == "select_box":
+            node = self.node_at(wx, wy)
+            if node and node.id in self.selected_nodes and not shift:
+                self._start_move_group(wx, wy, self.layout[node.id], anchor_node=node)
+            elif (comment := self.comment_at(wx, wy)) and comment["id"] in self.selected_comments and not shift:
+                self._start_move_group(wx, wy, (comment["x"], comment["y"]))
+            elif (sidx := self.stroke_at(wx, wy)) is not None and id(self.strokes[sidx]) in self.selected_strokes and not shift:
+                self._start_move_group(wx, wy, self.strokes[sidx]["points"][0])
+            else:
+                self._start_select_box(wx, wy, additive=shift)
+            self.redraw()
             return
 
         if self.wire_draft:
@@ -1408,15 +1857,14 @@ class App(tk.Tk):
             self.arm(None)
             return
 
-        self.selected_wire = None
-        self.selected_node = None
-
         if port and port[0] == "out":
+            self._clear_selection()
             start = list(output_port(port[1], self.layout[port[1].id], port[2]))
             self.drag = {"mode": "wire", "src": port[1], "pin": port[2],
                          "path": [start], "press_pos": (wx, wy),
                          "pos": start, "moved": False}
         elif port:                                   # input dot
+            self._clear_selection()
             _, dst, slot = port
             src = dst.inputs[slot]
             if src:                                  # pick the wire back up
@@ -1428,20 +1876,52 @@ class App(tk.Tk):
                              "path": [start], "press_pos": (wx, wy),
                              "pos": start, "moved": False}
         elif node:
-            self.selected_node = node
-            if isinstance(node, MomentarySwitch):
-                node.state = True
-            nx, ny = self.layout[node.id]
-            self.drag = {"mode": "move", "node": node, "moved": False,
-                         "press_pos": (wx, wy), "dx": wx - nx, "dy": wy - ny}
+            if shift:
+                if node.id in self.selected_nodes:
+                    self.selected_nodes.discard(node.id)
+                else:
+                    self.selected_nodes.add(node.id)
+                self._announce_selection()
+            elif node.id in self.selected_nodes and self._selection_count() > 1:
+                self._start_move_group(wx, wy, self.layout[node.id], anchor_node=node)
+            else:
+                self._clear_selection()
+                self.selected_nodes.add(node.id)
+                if isinstance(node, MomentarySwitch):
+                    node.state = True
+                nx, ny = self.layout[node.id]
+                self.drag = {"mode": "move", "node": node, "moved": False,
+                             "press_pos": (wx, wy), "dx": wx - nx, "dy": wy - ny}
         elif comment:
-            self.drag = {"mode": "move_comment", "comment": comment,
-                         "dx": wx - comment["x"], "dy": wy - comment["y"]}
+            if shift:
+                if comment["id"] in self.selected_comments:
+                    self.selected_comments.discard(comment["id"])
+                else:
+                    self.selected_comments.add(comment["id"])
+                self._announce_selection()
+            elif comment["id"] in self.selected_comments and self._selection_count() > 1:
+                self._start_move_group(wx, wy, (comment["x"], comment["y"]))
+            else:
+                self._clear_selection()
+                self.selected_comments.add(comment["id"])
+                self.drag = {"mode": "move_comment", "comment": comment,
+                             "dx": wx - comment["x"], "dy": wy - comment["y"]}
         else:
             hit = self.wire_at(wx, wy)
             if hit:
-                self.selected_wire = (hit[0].id, hit[1])
-                self.say("Link selected — click 'Delete Link' or press Delete", ok=True)
+                key = (hit[0].id, hit[1])
+                if shift:
+                    if key in self.selected_wires:
+                        self.selected_wires.discard(key)
+                    else:
+                        self.selected_wires.add(key)
+                    self._announce_selection()
+                else:
+                    self._clear_selection()
+                    self.selected_wires.add(key)
+                    self.say("Link selected — click 'Delete Link' or press Delete", ok=True)
+            else:
+                self._start_select_box(wx, wy, additive=shift)
         self.redraw()
 
     def on_motion(self, e):
@@ -1465,7 +1945,45 @@ class App(tk.Tk):
                 self.canvas.create_line(sx0, sy0, sx1, sy1, width=self._lw(2),
                                         fill=ink, capstyle="round", joinstyle="round")
             return
-        if d["mode"] == "move":
+        if d["mode"] == "omni_eraser":
+            self._eraser_pos = (wx, wy)
+            d["trail"].append((wx, wy))
+            if len(d["trail"]) > 12:
+                d["trail"].pop(0)
+            px0, py0 = d["press_pos"]
+            if not d["moved"] and math.hypot(wx - px0, wy - py0) > 5 / self.zoom:
+                d["moved"] = True
+            if d["moved"]:
+                d["count"] += self._erase_along_segment(d["last"], (wx, wy))
+                d["last"] = (wx, wy)
+                if d["count"]:
+                    self.say(f"Erased {d['count']} item{'s' if d['count'] != 1 else ''}", ok=True)
+        elif d["mode"] == "select_box":
+            d["end"] = (wx, wy)
+            px0, py0 = d["press_pos"]
+            if not d["moved"] and math.hypot(wx - px0, wy - py0) > 4 / self.zoom:
+                d["moved"] = True
+            if d["moved"]:
+                x0, x1 = sorted((d["start"][0], wx))
+                y0, y1 = sorted((d["start"][1], wy))
+                bn, bw, bc, bs = self._items_in_box(x0, y0, x1, y1)
+                if d["additive"]:
+                    self.selected_nodes = d["base_nodes"] | bn
+                    self.selected_wires = d["base_wires"] | bw
+                    self.selected_comments = d["base_comments"] | bc
+                    self.selected_strokes = d["base_strokes"] | bs
+                else:
+                    self.selected_nodes = bn
+                    self.selected_wires = bw
+                    self.selected_comments = bc
+                    self.selected_strokes = bs
+        elif d["mode"] == "move_group":
+            px0, py0 = d["press_pos"]
+            if not d["moved"] and math.hypot(wx - px0, wy - py0) <= 5 / self.zoom:
+                return
+            d["moved"] = True
+            self._apply_group_move(d, wx, wy)
+        elif d["mode"] == "move":
             px0, py0 = d["press_pos"]
             if not d["moved"] and math.hypot(wx - px0, wy - py0) <= 5 / self.zoom:
                 return
@@ -1501,7 +2019,22 @@ class App(tk.Tk):
             self.strokes.append({"points": pts, "color": d["color"]})
             self.redraw()
             return
-        if d["mode"] == "wire":
+        if d["mode"] == "omni_eraser":
+            self._eraser_pos = (wx, wy)
+            if d["moved"]:
+                d["count"] += self._erase_along_segment(d["last"], (wx, wy))
+            if d["count"]:
+                self.say(f"Erased {d['count']} item{'s' if d['count'] != 1 else ''}", ok=True)
+        elif d["mode"] == "select_box":
+            if d["moved"]:
+                self._announce_selection()
+            elif self.tool == "select_box":
+                self._toggle_or_select_at(wx, wy, d["additive"])
+        elif d["mode"] == "move_group":
+            if not d["moved"] and d["anchor_node"] is not None and self.tool == "select":
+                self._clear_selection()
+                self.selected_nodes.add(d["anchor_node"].id)
+        elif d["mode"] == "wire":
             if d["moved"]:
                 port = self.port_at(wx, wy)
                 if port and port[0] == "in":
@@ -1520,8 +2053,42 @@ class App(tk.Tk):
                 node.toggle()
         self.redraw()
 
+    def _toggle_or_select_at(self, wx, wy, additive):
+        node = self.node_at(wx, wy)
+        comment = None if node else self.comment_at(wx, wy)
+        wire = None if (node or comment) else self.wire_at(wx, wy)
+        sidx = None if (node or comment or wire) else self.stroke_at(wx, wy)
+
+        if not additive:
+            self._clear_selection()
+
+        if node:
+            if additive and node.id in self.selected_nodes:
+                self.selected_nodes.discard(node.id)
+            else:
+                self.selected_nodes.add(node.id)
+        elif comment:
+            if additive and comment["id"] in self.selected_comments:
+                self.selected_comments.discard(comment["id"])
+            else:
+                self.selected_comments.add(comment["id"])
+        elif wire:
+            key = (wire[0].id, wire[1])
+            if additive and key in self.selected_wires:
+                self.selected_wires.discard(key)
+            else:
+                self.selected_wires.add(key)
+        elif sidx is not None:
+            sid = id(self.strokes[sidx])
+            if additive and sid in self.selected_strokes:
+                self.selected_strokes.discard(sid)
+            else:
+                self.selected_strokes.add(sid)
+
+        self._announce_selection()
+
     def on_double_click(self, e):
-        if self.tool != "select" or self.wire_draft:
+        if self.tool not in ("select", "select_box") or self.wire_draft:
             return
         wx, wy = self.s2w(e.x, e.y)
         comment = self.comment_at(wx, wy)
@@ -1548,6 +2115,30 @@ class App(tk.Tk):
             return
 
         wx, wy = self.s2w(e.x, e.y)
+
+        if self.tool in ("select", "select_box") and self._selection_count() > 1:
+            node = self.node_at(wx, wy)
+            comment = None if node else self.comment_at(wx, wy)
+            wire = None if (node or comment) else self.wire_at(wx, wy)
+            sidx = None if (node or comment or wire) else self.stroke_at(wx, wy)
+            on_sel = (
+                (node and node.id in self.selected_nodes)
+                or (comment and comment["id"] in self.selected_comments)
+                or (wire and (wire[0].id, wire[1]) in self.selected_wires)
+                or (sidx is not None and id(self.strokes[sidx]) in self.selected_strokes)
+            )
+            if on_sel:
+                menu = tk.Menu(self, tearoff=0)
+                menu.add_command(
+                    label=f"Delete Selected ({self._selection_count()})",
+                    command=self._delete_selection,
+                )
+                menu.add_command(
+                    label="Clear Selection",
+                    command=lambda: (self._clear_selection(), self.say(""), self.redraw()),
+                )
+                self._popup(menu, e)
+                return
 
         comment = self.comment_at(wx, wy)
         if comment:
@@ -1641,27 +2232,16 @@ class App(tk.Tk):
             for slot, src in enumerate(other.inputs):
                 if src is None:
                     self.wire_paths.pop((other.id, slot), None)
-        if self.selected_wire:
-            dst_id, slot = self.selected_wire
+        for key in [k for k in list(self.selected_wires)]:
+            dst_id, slot = key
             dst = self.circuit.nodes.get(dst_id)
             if not dst or not (0 <= slot < len(dst.inputs)) or dst.inputs[slot] is None:
-                self.selected_wire = None
+                self.selected_wires.discard(key)
         self.say(f"{node.name} set to {node.bits}-bit", ok=True)
         self.redraw()
 
     def delete(self, node):
-        self.circuit.remove(node)
-        del self.layout[node.id]
-        for key in [k for k in self.wire_paths if k[0] == node.id]:
-            del self.wire_paths[key]
-        for dst in self.circuit.nodes.values():
-            for slot, src in enumerate(dst.inputs):
-                if src is None:
-                    self.wire_paths.pop((dst.id, slot), None)
-        if self.selected_wire and self.selected_wire[0] == node.id:
-            self.selected_wire = None
-        if self.selected_node is node:
-            self.selected_node = None
+        self._remove_node_no_redraw(node)
         self.redraw()
 
     def _place(self, kind, wx, wy):
@@ -1672,7 +2252,8 @@ class App(tk.Tk):
             return
         w, h = node_size(node)
         self.layout[node.id] = self._snap(wx - w / 2, wy - h / 2)
-        self.selected_node = node
+        self._clear_selection()
+        self.selected_nodes.add(node.id)
         if isinstance(node, ParametricGate):
             self.say("Right-click or click 'Set Bits' to change number of bits", ok=True)
         self.redraw()
@@ -1702,20 +2283,24 @@ class App(tk.Tk):
             comment["text"] = dlg.result
         else:
             self.comments.remove(comment)
+            self.selected_comments.discard(comment["id"])
         self.redraw()
 
     def _delete_comment(self, comment):
         if comment in self.comments:
             self.comments.remove(comment)
+            self.selected_comments.discard(comment["id"])
         self.redraw()
 
     def _delete_stroke(self, idx):
         if 0 <= idx < len(self.strokes):
-            self.strokes.pop(idx)
+            s = self.strokes.pop(idx)
+            self.selected_strokes.discard(id(s))
         self.redraw()
 
     def _clear_strokes(self):
         self.strokes.clear()
+        self.selected_strokes.clear()
         self.redraw()
 
     # ---- drawing
@@ -1724,6 +2309,7 @@ class App(tk.Tk):
         c = self.canvas
         t = self.theme
         c.delete("all")
+        prev_comment_boxes = self._comment_boxes
         self._comment_boxes = {}
 
         if self.snap_enabled:
@@ -1739,13 +2325,27 @@ class App(tk.Tk):
                 for n in self.circuit.nodes.values()
             }
 
+        erase_target = None
+        if self.tool == "omni_eraser" and not self.drag and self._eraser_pos is not None:
+            self._comment_boxes = prev_comment_boxes
+            erase_target = self._eraser_target(*self._eraser_pos)
+            self._comment_boxes = {}
+
+        multi_sel = (
+            self._selection_count() > 1
+            or bool(self.selected_nodes or self.selected_comments or self.selected_strokes)
+        )
+
         for dst in self.circuit.nodes.values():      # wires under nodes
             for slot, src in enumerate(dst.inputs):
                 if src:
                     pin = dst.input_pins[slot]
                     pts = self._wire_points(dst, slot)
-                    selected = self.selected_wire == (dst.id, slot)
-                    self._wire_poly(pts, values[src.id][pin], selected=selected)
+                    key = (dst.id, slot)
+                    selected = key in self.selected_wires
+                    hovered_erase = erase_target == ("wire", key)
+                    self._wire_poly(pts, values[src.id][pin], selected=selected,
+                                    multi=multi_sel, hovered_erase=hovered_erase)
 
         active_wire = (self.drag if (self.drag and self.drag["mode"] == "wire")
                        else self.wire_draft)
@@ -1754,18 +2354,53 @@ class App(tk.Tk):
             self._wire_preview(preview)
 
         for node in self.circuit.nodes.values():
-            self._draw_node(node, self.layout[node.id], values)
+            hovered_erase = erase_target is not None and erase_target[0] == "node" and erase_target[1] is node
+            self._draw_node(node, self.layout[node.id], values, hovered_erase=hovered_erase)
 
         for comment in self.comments:
-            self._draw_comment(comment)
+            hovered_erase = erase_target is not None and erase_target[0] == "comment" and erase_target[1] is comment
+            self._draw_comment(comment, hovered_erase=hovered_erase)
 
-        for stroke in self.strokes:
+        for idx, stroke in enumerate(self.strokes):
             pts = stroke["points"]
             if len(pts) >= 2:
                 flat = [v for wx, wy in pts for v in self.w2s(wx, wy)]
+                if erase_target == ("stroke", idx):
+                    c.create_line(*flat, width=self._lw(6), fill=t["wire_sel"],
+                                  capstyle="round", joinstyle="round")
                 c.create_line(*flat, width=self._lw(2),
                               fill=stroke["color"] or t["ink"],
                               capstyle="round", joinstyle="round")
+            if id(stroke) in self.selected_strokes and pts:
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                p = 4
+                sx0, sy0 = self.w2s(min(xs) - p, min(ys) - p)
+                sx1, sy1 = self.w2s(max(xs) + p, max(ys) + p)
+                c.create_rectangle(sx0, sy0, sx1, sy1, outline=t["select_box"],
+                                   width=max(1, round(1.5 * self.zoom)), dash=(4, 3))
+
+        if self.drag and self.drag["mode"] == "select_box" and self.drag["moved"]:
+            x0, x1 = sorted((self.drag["start"][0], self.drag["end"][0]))
+            y0, y1 = sorted((self.drag["start"][1], self.drag["end"][1]))
+            sx0, sy0 = self.w2s(x0, y0)
+            sx1, sy1 = self.w2s(x1, y1)
+            c.create_rectangle(
+                sx0, sy0, sx1, sy1,
+                outline=t["select_box"],
+                width=max(1, round(1.5 * self.zoom)),
+                dash=(5, 3),
+            )
+
+        if self.tool == "omni_eraser" and self._eraser_pos is not None:
+            if self.drag and self.drag["mode"] == "omni_eraser" and len(self.drag["trail"]) >= 2:
+                trail_flat = [v for wx, wy in self.drag["trail"] for v in self.w2s(wx, wy)]
+                c.create_line(*trail_flat, width=2, fill=t["wire_sel"],
+                              dash=(3, 3), capstyle="round", joinstyle="round")
+            ex, ey = self.w2s(*self._eraser_pos)
+            r = ERASER_RADIUS
+            c.create_oval(ex - r, ey - r, ex + r, ey + r,
+                          outline=t["wire_sel"], width=2)
 
     def _draw_grid(self):
         c = self.canvas
@@ -1788,7 +2423,7 @@ class App(tk.Tk):
             c.create_line(0, sy, cw, sy, fill=grid_color)
             gy += step
 
-    def _draw_comment(self, comment):
+    def _draw_comment(self, comment, hovered_erase=False):
         c = self.canvas
         t = self.theme
         wx, wy = comment["x"], comment["y"]
@@ -1802,16 +2437,25 @@ class App(tk.Tk):
         rid = c.create_rectangle(*sbox, fill=t["comment_bg"],
                                  outline=t["comment_border"], width=1)
         c.tag_lower(rid, tid)
+        if hovered_erase or comment["id"] in self.selected_comments:
+            p = 3 * self.zoom
+            c.create_rectangle(
+                sbox[0] - p, sbox[1] - p, sbox[2] + p, sbox[3] + p,
+                outline=t["wire_sel"] if hovered_erase else t["select_box"],
+                width=max(1, round(1.5 * self.zoom)),
+                dash=() if hovered_erase else (4, 3),
+            )
         w0, w1 = self.s2w(sbox[0], sbox[1]), self.s2w(sbox[2], sbox[3])
         self._comment_boxes[comment["id"]] = (w0[0], w0[1], w1[0], w1[1])
 
-    def _wire_poly(self, pts, on, selected=False):
+    def _wire_poly(self, pts, on, selected=False, multi=False, hovered_erase=False):
         if len(pts) < 2:
             return
         t = self.theme
         flat = [v for wx, wy in pts for v in self.w2s(wx, wy)]
-        if selected:
-            self.canvas.create_line(*flat, width=self._lw(5), fill=t["wire_sel"],
+        if hovered_erase or selected:
+            hl_color = t["wire_sel"] if (hovered_erase or not multi) else t["select_box"]
+            self.canvas.create_line(*flat, width=self._lw(5), fill=hl_color,
                                     joinstyle="miter")
         self.canvas.create_line(*flat, width=self._lw(2),
                                 fill=t["wire_on"] if on else t["wire_off"],
@@ -1917,7 +2561,7 @@ class App(tk.Tk):
                           font=self._font(6, "bold"),
                           fill=t["seg_label_on"] if lit else t["seg_label_off"])
 
-    def _draw_node(self, node, pos, values):
+    def _draw_node(self, node, pos, values, hovered_erase=False):
         c, (wx, wy) = self.canvas, pos
         t = self.theme
         w, h = node_size(node)
@@ -1957,13 +2601,17 @@ class App(tk.Tk):
         else:
             self._draw_gate(node.kind, wx, wy)
 
-        if node is self.selected_node:
+        if hovered_erase or node.id in self.selected_nodes:
             bx0, by0, bx1, by1 = node_box(node)
             p = 4
             sx0, sy0 = self.w2s(wx + bx0 - p, wy + by0 - p)
             sx1, sy1 = self.w2s(wx + bx1 + p, wy + by1 + p)
-            c.create_rectangle(sx0, sy0, sx1, sy1, outline=t["select_box"],
-                               width=max(1, round(1.5 * self.zoom)), dash=(4, 3))
+            c.create_rectangle(
+                sx0, sy0, sx1, sy1,
+                outline=t["wire_sel"] if hovered_erase else t["select_box"],
+                width=max(1, round((2 if hovered_erase else 1.5) * self.zoom)),
+                dash=() if hovered_erase else (4, 3),
+            )
 
         lx, ly = self.w2s(wx + w / 2, wy + label_y(node))
         c.create_text(lx, ly, text=node.name,

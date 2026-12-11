@@ -25,10 +25,14 @@ Or run the standalone Windows executable at `dist/LogicGateSimulator-v2.exe`.
   - **Drag** from an output dot through the grid to an input dot, OR
   - **Click** an output dot, click grid intersections to route corners, and click an input dot to connect (`Esc` or right-click cancels).
   - Drag from a wired input dot to pick a wire up.
+- **Select & Select Box**:
+  - Click **Select** to interact with parts, toggle switches, draw wires, or drag on empty space to box-select.
+  - Click **Select Box** to drag a selection rectangle anywhere on the canvas (even over parts or wires) to select multiple parts, wires, comments, and strokes (`Shift` adds/toggles; drag any selected item to move the group; `Ctrl+A` selects all; `Delete` / `Backspace` deletes the selection).
 - **Delete Link**:
   - Click a wire to select it, then click **Delete Link** (or press `Delete` / `Backspace`), OR
   - Click **Delete Link** to enter delete mode and click any wire to delete that link, OR
   - Right-click a wire or input dot and choose **Delete Link**.
+- **Omni-Eraser**: switch to **Omni-Eraser** and click or drag across any parts, wires, pen strokes, or comments to erase them (`Esc` or right-click exits).
 - **Zoom & Pan**:
   - Scroll mouse wheel to zoom in/out at the cursor, or use `-` / `100%` / `+` in the toolbar.
   - Drag with the **Pan** tool, middle-mouse button, or hold `Space` + left-drag to pan across the worktable.
