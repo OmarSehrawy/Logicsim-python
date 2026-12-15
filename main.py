@@ -13,7 +13,7 @@ BUILTIN_CATEGORIES = [
     ("Adders", ["HALF ADDER", "FULL ADDER"]),
     ("Encoding", ["ENCODER", "DECODER"]),
     ("Multiplexing", ["MUX", "DEMUX"]),
-    ("Input / Output", ["SWITCH", "MOMENTARY", "LAMP", "7-SEGMENT"]),
+    ("Input / Output", ["SWITCH", "BUTTON", "LAMP", "7-SEGMENT"]),
 ]
 
 
@@ -299,9 +299,9 @@ class Switch(base_gate):
         return self.state
 
 
-class MomentarySwitch(Switch):
+class ButtonSwitch(Switch):
     """Push-button input: active (1) only while pressed, returns to 0 on release."""
-    kind = "MOMENTARY"
+    kind = "BUTTON"
 
 
 class Lamp(base_gate):
@@ -330,7 +330,7 @@ NODE_TYPES = {
     cls.kind: cls
     for cls in GATE_TYPES + [
         HalfAdder, FullAdder, Decoder, Encoder, Mux, Demux,
-        Switch, MomentarySwitch, Lamp, SevenSegment,
+        Switch, ButtonSwitch, Lamp, SevenSegment,
     ]
 }
 GATE_KINDS = [cls.kind for cls in GATE_TYPES]
@@ -454,7 +454,7 @@ class Circuit:
         name = self._unique_name(
             {
                 "SWITCH": "IN",
-                "MOMENTARY": "BTN",
+                "BUTTON": "BTN",
                 "LAMP": "OUT",
                 "7-SEGMENT": "SEG",
                 "HALF ADDER": "HA",
