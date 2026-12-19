@@ -1,13 +1,5 @@
-"""GUI layer of the gate simulator v2 (tkinter).
-
-Features:
-- Grid-aligned parts (gates, switches, momentary buttons, lamps, 7-segment, adders, custom ICs)
-- Interactive grid-routed wire drawing (drag or click corners through the grid)
-- Single-link deletion, part renaming (toolbar / F2 / double-click / right-click)
-- Zoom in/out (mouse wheel & toolbar) and worktable panning (Pan tool / middle-drag / Space+drag)
-- Dark mode toggle, snap-to-grid toggle, pen annotation tool, text box comments
-- Custom logic-gate app icon
-"""
+"""GUI layer of the gate simulator v2 (tkinter)."""
+import heapq
 import json
 import math
 import os
@@ -16,212 +8,130 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from main import (
-    Circuit,
-    CustomGate,
-    Lamp,
-    Library,
-    MomentarySwitch,
-    ParametricGate,
-    SevenSegment,
-    Switch,
+    ButtonSwitch, Circuit, CustomGate, Lamp, Library,
+    ParametricGate, SevenSegment, Switch,
 )
 
 
 def _app_dir():
-    """Directory for user data (components.json), supporting frozen EXEs."""
     if getattr(sys, "frozen", False):
         return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.abspath(__file__))
 
 
-def _resource_path(rel_path):
-    """Locate bundled read-only assets in source or PyInstaller _MEIPASS."""
+def _resource_path(rel):
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, rel_path)
+    return os.path.join(base, rel)
 
 
 LIBRARY_PATH = os.path.join(_app_dir(), "components.json")
-
 GRID_SIZE = 20
 MIN_ZOOM, MAX_ZOOM = 0.25, 3.0
 
-# Built-in gate shapes live on a 512x512 grid, mapped onto a 100x80 grid-aligned
-# bounding box so all input pins (y=20, 60 or y=40) and output pin (x=100, y=40)
-# sit directly on GRID_SIZE intersections when snapped.
+# Built-in gate shapes live on a 512x512 grid mapped onto a 100x80 grid-aligned
+# bounding box so every pin sits on a GRID_SIZE intersection when snapped.
 SVG_IN_X, SVG_OUT_X, SVG_MID_Y = 16, 496, 256
 SVG_PIN_Y = {1: [256], 2: [160, 352]}
 SVG_TOP, SVG_BOTTOM = 105, 407
-BUBBLE = (416, 256, 23)                  # inverter circle: x, y, radius
+BUBBLE = (416, 256, 23)
 
-GATE_W = 100                             # 5 grid cells
-GATE_H = 80                              # 4 grid cells
+GATE_W, GATE_H = 100, 80
 GATE_SCALE_X = GATE_W / (SVG_OUT_X - SVG_IN_X)
 GATE_SCALE_Y = GRID_SIZE / 96
 
-SWITCH_SIZE = (60, 40)                   # 3x2 grid cells -> output at (60, 20)
-MOMENTARY_SIZE = (60, 40)                # 3x2 grid cells -> output at (60, 20)
-LAMP_SIZE = (40, 40)                     # 2x2 grid cells -> input at (0, 20)
-SEVENSEG_SIZE = (120, 160)               # 6x8 grid cells -> inputs at y=20..140
+SWITCH_SIZE = BUTTON_SIZE = (60, 40)
+LAMP_SIZE = (40, 40)
+SEVENSEG_SIZE = (120, 160)
 SEVENSEG_PIN_PITCH = GRID_SIZE
-PIN_SPACING = GRID_SIZE                  # IC / custom gate pin pitch on grid
-TITLE_ROW = GRID_SIZE                    # IC / custom gate title strip on grid
+PIN_SPACING = GRID_SIZE
+TITLE_ROW = GRID_SIZE
 PORT_HIT = 9
+ERASER_RADIUS = 10
 
 PEN_COLORS = [
-    ("Auto", None),
-    ("Red", "#e53935"),
-    ("Blue", "#1e88e5"),
-    ("Green", "#43a047"),
-    ("Amber", "#fb8c00"),
-    ("Purple", "#8e24aa"),
+    ("Auto", None), ("Red", "#e53935"), ("Blue", "#1e88e5"),
+    ("Green", "#43a047"), ("Amber", "#fb8c00"), ("Purple", "#8e24aa"),
 ]
 
+_THEME_BASE = {
+    "bg": "#ffffff", "panel_bg": "#f7f8fa", "tree_bg": "#ffffff",
+    "tree_sel": "#d8e6ff", "border": "#222222", "text": "#111111",
+    "muted": "#666666", "btn_bg": "#f7f8fa", "btn_active": "#e4e7ec",
+    "btn_on": "#cfe2ff", "btn_danger_on": "#f8d7da", "grid": "#e6eaf0",
+    "ink": "#222222", "select_box": "#1e88e5", "gate_fill": "#ffffff",
+    "custom_fill": "#f4f8ff", "switch_on": "#b9efc6", "switch_off": "#eeeeee",
+    "switch_text_on": "#0f5132", "switch_text_off": "#222222",
+    "lamp_on": "#ffe14d", "lamp_off": "#eeeeee", "wire_on": "#1a9d3a",
+    "wire_off": "#777777", "wire_sel": "#d93025", "wire_draft": "#1e88e5",
+    "dot_off": "#ffffff", "seg_box": "#f0f2f5", "seg_screen": "#1d2026",
+    "seg_on": "#ff3b30", "seg_off": "#343942", "seg_label_on": "#ffffff",
+    "seg_label_off": "#7f8794", "comment_bg": "#fffbe6",
+    "comment_border": "#d4b106", "comment_text": "#222222",
+    "status_ok": "#1a7f37", "status_err": "#b00020", "table_odd": "#f3f3f3",
+    "entry_bg": "#ffffff",
+}
 THEMES = {
-    "light": {
-        "bg": "#ffffff",
-        "panel_bg": "#f7f8fa",
-        "tree_bg": "#ffffff",
-        "tree_sel": "#d8e6ff",
-        "border": "#222222",
-        "text": "#111111",
-        "muted": "#666666",
-        "btn_bg": "#f7f8fa",
-        "btn_active": "#e4e7ec",
-        "btn_on": "#cfe2ff",
-        "btn_danger_on": "#f8d7da",
-        "grid": "#e6eaf0",
-        "ink": "#222222",
-        "select_box": "#1e88e5",
-        "gate_fill": "#ffffff",
-        "custom_fill": "#f4f8ff",
-        "switch_on": "#b9efc6",
-        "switch_off": "#eeeeee",
-        "switch_text_on": "#0f5132",
-        "switch_text_off": "#222222",
-        "lamp_on": "#ffe14d",
-        "lamp_off": "#eeeeee",
-        "wire_on": "#1a9d3a",
-        "wire_off": "#777777",
-        "wire_sel": "#d93025",
-        "wire_draft": "#1e88e5",
-        "dot_off": "#ffffff",
-        "seg_box": "#f0f2f5",
-        "seg_screen": "#1d2026",
-        "seg_on": "#ff3b30",
-        "seg_off": "#343942",
-        "seg_label_on": "#ffffff",
-        "seg_label_off": "#7f8794",
-        "comment_bg": "#fffbe6",
-        "comment_border": "#d4b106",
-        "comment_text": "#222222",
-        "status_ok": "#1a7f37",
-        "status_err": "#b00020",
-        "table_odd": "#f3f3f3",
-        "entry_bg": "#ffffff",
-    },
+    "light": _THEME_BASE,
     "dark": {
-        "bg": "#181a1f",
-        "panel_bg": "#21252b",
-        "tree_bg": "#21252b",
-        "tree_sel": "#364fc7",
-        "border": "#3d4451",
-        "text": "#e6edf3",
-        "muted": "#9aa4b2",
-        "btn_bg": "#21252b",
-        "btn_active": "#2f3540",
-        "btn_on": "#2b4c7e",
-        "btn_danger_on": "#6b2630",
-        "grid": "#252a33",
-        "ink": "#d0d7de",
-        "select_box": "#58a6ff",
-        "gate_fill": "#282c34",
-        "custom_fill": "#232a36",
-        "switch_on": "#1f6f3b",
-        "switch_off": "#2c313a",
-        "switch_text_on": "#ffffff",
-        "switch_text_off": "#e6edf3",
-        "lamp_on": "#f5c518",
-        "lamp_off": "#2c313a",
-        "wire_on": "#3fb950",
-        "wire_off": "#7d8590",
-        "wire_sel": "#ff6b6b",
-        "wire_draft": "#58a6ff",
-        "dot_off": "#21252b",
-        "seg_box": "#232730",
-        "seg_screen": "#111317",
-        "seg_on": "#ff453a",
-        "seg_off": "#2c313b",
-        "seg_label_on": "#ffffff",
-        "seg_label_off": "#6f7785",
-        "comment_bg": "#2b2a1f",
-        "comment_border": "#9e8518",
-        "comment_text": "#f0ead6",
-        "status_ok": "#3fb950",
-        "status_err": "#f85149",
-        "table_odd": "#282c34",
+        **_THEME_BASE,
+        "bg": "#181a1f", "panel_bg": "#21252b", "tree_bg": "#21252b",
+        "tree_sel": "#364fc7", "border": "#3d4451", "text": "#e6edf3",
+        "muted": "#9aa4b2", "btn_bg": "#21252b", "btn_active": "#2f3540",
+        "btn_on": "#2b4c7e", "btn_danger_on": "#6b2630", "grid": "#252a33",
+        "ink": "#d0d7de", "select_box": "#58a6ff", "gate_fill": "#282c34",
+        "custom_fill": "#232a36", "switch_on": "#1f6f3b", "switch_off": "#2c313a",
+        "switch_text_on": "#ffffff", "switch_text_off": "#e6edf3",
+        "lamp_on": "#f5c518", "lamp_off": "#2c313a", "wire_on": "#3fb950",
+        "wire_off": "#7d8590", "wire_sel": "#ff6b6b", "wire_draft": "#58a6ff",
+        "dot_off": "#21252b", "seg_box": "#232730", "seg_screen": "#111317",
+        "seg_on": "#ff453a", "seg_off": "#2c313b", "seg_label_on": "#ffffff",
+        "seg_label_off": "#6f7785", "comment_bg": "#2b2a1f",
+        "comment_border": "#9e8518", "comment_text": "#f0ead6",
+        "status_ok": "#3fb950", "status_err": "#f85149", "table_odd": "#282c34",
         "entry_bg": "#282c34",
     },
 }
 
 
-# ------------------------------------------------------------- geometry
+# ---------------------------------------------------------------- geometry
 
-def _gx(px):
-    return (px - SVG_IN_X) * GATE_SCALE_X
-
-
-def _gy(py):
-    return (py - SVG_MID_Y) * GATE_SCALE_Y + 40
+def _gx(px): return (px - SVG_IN_X) * GATE_SCALE_X
+def _gy(py): return (py - SVG_MID_Y) * GATE_SCALE_Y + 40
 
 
 def style(node):
-    if isinstance(node, MomentarySwitch):
-        return "momentary"
-    if isinstance(node, Switch):
-        return "switch"
-    if isinstance(node, Lamp):
-        return "lamp"
-    if isinstance(node, SevenSegment):
-        return "sevenseg"
-    if isinstance(node, (CustomGate, ParametricGate)):
-        return "ic"
+    if isinstance(node, ButtonSwitch): return "button"
+    if isinstance(node, Switch):       return "switch"
+    if isinstance(node, Lamp):         return "lamp"
+    if isinstance(node, SevenSegment): return "sevenseg"
+    if isinstance(node, (CustomGate, ParametricGate)): return "ic"
     return "gate"
 
 
 def ic_title(node):
-    if isinstance(node, ParametricGate):
-        return f"{node.kind} ({node.bits}-bit)"
-    return node.kind
+    return f"{node.kind} ({node.bits}-bit)" if isinstance(node, ParametricGate) else node.kind
 
 
 def ic_size(node):
     rows = max(len(node.inputs), node.n_outputs, 1)
-    longest_in = max((len(n) for n in node.input_names), default=0)
-    longest_out = max((len(n) for n in node.output_names), default=0)
-    title = ic_title(node)
-    w_raw = max(100, 6 * (longest_in + longest_out) + 40, 8 * len(title) + 24)
+    li = max((len(n) for n in node.input_names), default=0)
+    lo = max((len(n) for n in node.output_names), default=0)
+    w_raw = max(100, 6 * (li + lo) + 40, 8 * len(ic_title(node)) + 24)
     w = ((w_raw + GRID_SIZE - 1) // GRID_SIZE) * GRID_SIZE
-    h = (rows + 2) * GRID_SIZE
-    return w, h
+    return w, (rows + 2) * GRID_SIZE
 
 
 def node_size(node):
-    kind = style(node)
-    if kind == "switch":
-        return SWITCH_SIZE
-    if kind == "momentary":
-        return MOMENTARY_SIZE
-    if kind == "lamp":
-        return LAMP_SIZE
-    if kind == "sevenseg":
-        return SEVENSEG_SIZE
-    if kind == "ic":
-        return ic_size(node)
+    k = style(node)
+    if k == "switch":   return SWITCH_SIZE
+    if k == "button":   return BUTTON_SIZE
+    if k == "lamp":     return LAMP_SIZE
+    if k == "sevenseg": return SEVENSEG_SIZE
+    if k == "ic":       return ic_size(node)
     return GATE_W, GATE_H
 
 
 def node_box(node):
-    """Clickable area relative to the node's top-left: (x0, y0, x1, y1)."""
     w, h = node_size(node)
     if style(node) == "gate":
         return 0, _gy(SVG_TOP), w, _gy(SVG_BOTTOM)
@@ -229,38 +139,35 @@ def node_box(node):
 
 
 def label_y(node):
-    """Where the node's name is written (just under the node)."""
     if style(node) == "gate":
         return _gy(SVG_BOTTOM) + 10
     return node_size(node)[1] + 10
 
 
 def ic_pin_y(count, rows, index):
-    """Grid-aligned Y offset for an IC / custom gate pin."""
     start = TITLE_ROW + ((rows - count) // 2 + 1) * GRID_SIZE
     return start + index * GRID_SIZE
 
 
 def input_port(node, pos, slot):
-    kind = style(node)
-    if kind == "gate":
-        y = SVG_PIN_Y[len(node.inputs)][slot]
-        return pos[0] + _gx(SVG_IN_X), pos[1] + _gy(y)
-    if kind == "sevenseg":
+    k = style(node)
+    if k == "gate":
+        return pos[0] + _gx(SVG_IN_X), pos[1] + _gy(SVG_PIN_Y[len(node.inputs)][slot])
+    if k == "sevenseg":
         return pos[0], pos[1] + SEVENSEG_PIN_PITCH * (slot + 1)
-    w, h = node_size(node)
-    if kind == "ic":
+    _, h = node_size(node)
+    if k == "ic":
         rows = max(len(node.inputs), node.n_outputs, 1)
         return pos[0], pos[1] + ic_pin_y(len(node.inputs), rows, slot)
     return pos[0], pos[1] + h / 2
 
 
 def output_port(node, pos, pin=0):
-    kind = style(node)
-    if kind == "gate":
+    k = style(node)
+    if k == "gate":
         return pos[0] + _gx(SVG_OUT_X), pos[1] + _gy(SVG_MID_Y)
     w, h = node_size(node)
-    if kind == "ic":
+    if k == "ic":
         rows = max(len(node.inputs), node.n_outputs, 1)
         return pos[0] + w, pos[1] + ic_pin_y(node.n_outputs, rows, pin)
     return pos[0] + w, pos[1] + h / 2
@@ -269,10 +176,11 @@ def output_port(node, pos, pin=0):
 def cubic(p0, c1, c2, p1, steps=16):
     pts = []
     for i in range(steps + 1):
-        t = i / steps
-        u = 1 - t
-        pts.append((u**3 * p0[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t**3 * p1[0],
-                    u**3 * p0[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t**3 * p1[1]))
+        t = i / steps; u = 1 - t
+        pts.append((
+            u**3 * p0[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t**3 * p1[0],
+            u**3 * p0[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t**3 * p1[1],
+        ))
     return pts
 
 
@@ -281,7 +189,6 @@ def or_back(dx=0):
 
 
 def gate_shapes(kind):
-    """Gate drawing on the 512 grid: (lines, body polygon, back arc or None, inverted)."""
     inverted = kind in ("NAND", "NOR", "XNOR", "NOT")
     pins = SVG_PIN_Y[1 if kind == "NOT" else 2]
     if kind in ("AND", "NAND"):
@@ -291,9 +198,8 @@ def gate_shapes(kind):
     elif kind == "NOT":
         body = [(105, 111), (105, 401), (365, 256)]
         tip, lead_to = 365, 105
-    else:                                          # OR, NOR, XOR, XNOR
-        body = or_back()
-        body += [(192, 105)]
+    else:
+        body = or_back() + [(192, 105)]
         body += cubic((192, 105), (300, 105), (365, 190), (393, 256))
         body += cubic((393, 256), (365, 322), (300, 407), (192, 407))
         tip, lead_to = 393, 140
@@ -304,42 +210,26 @@ def gate_shapes(kind):
 
 
 def _h_seg(x0, x1, cy, ht=5, gap=3):
-    """Chamfered horizontal 7-segment polygon and its center point."""
-    pts = [
-        (x0 + gap, cy),
-        (x0 + gap + ht, cy - ht),
-        (x1 - gap - ht, cy - ht),
-        (x1 - gap, cy),
-        (x1 - gap - ht, cy + ht),
-        (x0 + gap + ht, cy + ht),
-    ]
-    return pts, ((x0 + x1) / 2, cy)
+    return ([
+        (x0 + gap, cy), (x0 + gap + ht, cy - ht), (x1 - gap - ht, cy - ht),
+        (x1 - gap, cy), (x1 - gap - ht, cy + ht), (x0 + gap + ht, cy + ht),
+    ], ((x0 + x1) / 2, cy))
 
 
 def _v_seg(cx, y0, y1, ht=5, gap=3):
-    """Chamfered vertical 7-segment polygon and its center point."""
-    pts = [
-        (cx, y0 + gap),
-        (cx + ht, y0 + gap + ht),
-        (cx + ht, y1 - gap - ht),
-        (cx, y1 - gap),
-        (cx - ht, y1 - gap - ht),
-        (cx - ht, y0 + gap + ht),
-    ]
-    return pts, (cx, (y0 + y1) / 2)
+    return ([
+        (cx, y0 + gap), (cx + ht, y0 + gap + ht), (cx + ht, y1 - gap - ht),
+        (cx, y1 - gap), (cx - ht, y1 - gap - ht), (cx - ht, y0 + gap + ht),
+    ], (cx, (y0 + y1) / 2))
 
 
 def seven_segment_shapes():
-    """Local polygons and label centers for segments A-G in an 80x136 screen."""
     lx, rx = 14, 66
     ty, my, by = 14, 68, 122
     return [
-        ("A", *_h_seg(lx, rx, ty)),
-        ("B", *_v_seg(rx, ty, my)),
-        ("C", *_v_seg(rx, my, by)),
-        ("D", *_h_seg(lx, rx, by)),
-        ("E", *_v_seg(lx, my, by)),
-        ("F", *_v_seg(lx, ty, my)),
+        ("A", *_h_seg(lx, rx, ty)), ("B", *_v_seg(rx, ty, my)),
+        ("C", *_v_seg(rx, my, by)), ("D", *_h_seg(lx, rx, by)),
+        ("E", *_v_seg(lx, my, by)), ("F", *_v_seg(lx, ty, my)),
         ("G", *_h_seg(lx, rx, my)),
     ]
 
@@ -347,8 +237,9 @@ def seven_segment_shapes():
 SEVENSEG_POLYS = seven_segment_shapes()
 
 
+# ------------------------------------------------------- geometry utilities
+
 def _point_to_segment_dist(px, py, ax, ay, bx, by):
-    """Euclidean distance from point (px, py) to line segment (ax, ay)-(bx, by)."""
     dx, dy = bx - ax, by - ay
     if dx == 0 and dy == 0:
         return math.hypot(px - ax, py - ay)
@@ -356,280 +247,299 @@ def _point_to_segment_dist(px, py, ax, ay, bx, by):
     return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 
 
+def _on_segment(px, py, qx, qy, rx, ry):
+    return min(px, qx) <= rx <= max(px, qx) and min(py, qy) <= ry <= max(py, qy)
+
+
+def _segments_intersect(a1, a2, b1, b2):
+    ax1, ay1 = a1; ax2, ay2 = a2; bx1, by1 = b1; bx2, by2 = b2
+    if max(ax1, ax2) < min(bx1, bx2) or max(bx1, bx2) < min(ax1, ax2):
+        return False
+    if max(ay1, ay2) < min(by1, by2) or max(by1, by2) < min(ay1, ay2):
+        return False
+    d1 = (bx2 - bx1) * (ay1 - by1) - (by2 - by1) * (ax1 - bx1)
+    d2 = (bx2 - bx1) * (ay2 - by1) - (by2 - by1) * (ax2 - bx1)
+    d3 = (ax2 - ax1) * (by1 - ay1) - (ay2 - ay1) * (bx1 - ax1)
+    d4 = (ax2 - ax1) * (by2 - ay1) - (ay2 - ay1) * (bx2 - ax1)
+    if ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and (
+        (d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)
+    ):
+        return True
+    if d1 == 0 and _on_segment(bx1, by1, bx2, by2, ax1, ay1): return True
+    if d2 == 0 and _on_segment(bx1, by1, bx2, by2, ax2, ay2): return True
+    if d3 == 0 and _on_segment(ax1, ay1, ax2, ay2, bx1, by1): return True
+    if d4 == 0 and _on_segment(ax1, ay1, ax2, ay2, bx2, by2): return True
+    return False
+
+
+def _segments_within(a1, a2, b1, b2, tol):
+    if _segments_intersect(a1, a2, b1, b2):
+        return True
+    return (
+        _point_to_segment_dist(a1[0], a1[1], b1[0], b1[1], b2[0], b2[1]) <= tol
+        or _point_to_segment_dist(a2[0], a2[1], b1[0], b1[1], b2[0], b2[1]) <= tol
+        or _point_to_segment_dist(b1[0], b1[1], a1[0], a1[1], a2[0], a2[1]) <= tol
+        or _point_to_segment_dist(b2[0], b2[1], a1[0], a1[1], a2[0], a2[1]) <= tol
+    )
+
+
+def _segment_intersects_rect(ax, ay, bx, by, rx0, ry0, rx1, ry1):
+    dx, dy = bx - ax, by - ay
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, ax - rx0), (dx, rx1 - ax), (-dy, ay - ry0), (dy, ry1 - ay)):
+        if p == 0:
+            if q < 0: return False
+        else:
+            r = q / p
+            if p < 0:
+                if r > t1: return False
+                if r > t0: t0 = r
+            else:
+                if r < t0: return False
+                if r < t1: t1 = r
+    return t0 <= t1
+
+
+def _rects_intersect(a, b):
+    return a[0] <= b[2] and a[2] >= b[0] and a[1] <= b[3] and a[3] >= b[1]
+
+
+def _polyline_intersects_rect(pts, rect):
+    if not pts: return False
+    if len(pts) == 1:
+        x, y = pts[0]
+        return rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]
+    return any(_segment_intersects_rect(ax, ay, bx, by, *rect)
+               for (ax, ay), (bx, by) in zip(pts, pts[1:]))
+
+
 def _simplify_orth(pts):
-    """Collapse duplicate and collinear orthogonal vertices, erasing backtracks."""
     out = []
     for pt in pts:
         p = [pt[0], pt[1]]
         while True:
-            if out and p == out[-1]:
-                break
-            if len(out) >= 2 and (
-                (out[-2][0] == out[-1][0] == p[0]) or
-                (out[-2][1] == out[-1][1] == p[1])
-            ):
-                out.pop()
-                continue
-            out.append(p)
-            break
+            if out and p == out[-1]: break
+            if len(out) >= 2 and ((out[-2][0] == out[-1][0] == p[0])
+                                  or (out[-2][1] == out[-1][1] == p[1])):
+                out.pop(); continue
+            out.append(p); break
     return out
 
 
 def _append_grid_step(path, target):
-    """Extend an orthogonal polyline `path` to `target` along grid axes."""
-    if not path:
-        return [[target[0], target[1]]]
+    if not path: return [[target[0], target[1]]]
     lx, ly = path[-1]
     gx, gy = target
-    if gx == lx and gy == ly:
-        return path
-    if gx == lx or gy == ly:
-        return _simplify_orth(path + [[gx, gy]])
+    if gx == lx and gy == ly: return path
+    if gx == lx or gy == ly: return _simplify_orth(path + [[gx, gy]])
     elbow = [gx, ly] if abs(gx - lx) >= abs(gy - ly) else [lx, gy]
     return _simplify_orth(path + [elbow, [gx, gy]])
 
 
 def _orth_polyline(a, waypoints, b, snap=True):
-    """Build an orthogonal polyline from `a` through `waypoints` to `b`."""
     pts = [[a[0], a[1]]]
     if waypoints:
         for wp in waypoints:
             pts = _append_grid_step(pts, wp)
-        pts = _append_grid_step(pts, b)
-        return pts
+        return _append_grid_step(pts, b)
     if a[0] == b[0] or a[1] == b[1]:
         return [list(a), list(b)]
     mid = (a[0] + b[0]) / 2
-    if snap:
-        mid = round(mid / GRID_SIZE) * GRID_SIZE
+    if snap: mid = round(mid / GRID_SIZE) * GRID_SIZE
     return _simplify_orth([list(a), [mid, a[1]], [mid, b[1]], list(b)])
 
 
-# --------------------------------------------------------------- dialogs
+# --------------------------------------------------------------- A* router
 
-class ComponentDialog(tk.Toplevel):
-    """Asks for the name and picker category of a new gate. Sets .result."""
+def _astar_orth_route(start, goal, obstacles=(), grid=GRID_SIZE):
+    sx, sy = round(start[0] / grid), round(start[1] / grid)
+    gx, gy = round(goal[0] / grid), round(goal[1] / grid)
+    sc, gc = (sx, sy), (gx, gy)
+    blocked = set()
+    for x0, y0, x1, y1 in obstacles:
+        ix0, ix1 = math.floor(x0 / grid), math.ceil(x1 / grid)
+        iy0, iy1 = math.floor(y0 / grid), math.ceil(y1 / grid)
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                cell = (ix, iy)
+                if cell not in (sc, gc): blocked.add(cell)
+    margin = 12
+    min_x, max_x = min(sx, gx) - margin, max(sx, gx) + margin
+    min_y, max_y = min(sy, gy) - margin, max(sy, gy) + margin
+    dirs = ((1, 0), (0, 1), (-1, 0), (0, -1))
+    h = lambda c: abs(c[0] - gx) + abs(c[1] - gy)
+    init = (sc, -1)
+    queue = [(h(sc), 0.0, sc, -1)]
+    costs = {init: 0.0}
+    parents = {}
+    final, expansions = None, 0
+    while queue and expansions < 12000:
+        _, g, cell, pd = heapq.heappop(queue)
+        if g != costs.get((cell, pd)): continue
+        if cell == gc: final = (cell, pd); break
+        expansions += 1
+        for direction, (dx, dy) in enumerate(dirs):
+            nxt = (cell[0] + dx, cell[1] + dy)
+            if nxt in blocked or not (min_x <= nxt[0] <= max_x) or not (min_y <= nxt[1] <= max_y):
+                continue
+            ng = g + (1.0 + (2.2 if pd not in (-1, direction) else 0.0))
+            ns = (nxt, direction)
+            if ng < costs.get(ns, float("inf")):
+                costs[ns] = ng
+                parents[ns] = (cell, pd)
+                heapq.heappush(queue, (ng + h(nxt), ng, nxt, direction))
+    if final is None: return None
+    cells, state = [], final
+    while state in parents:
+        cells.append(state[0]); state = parents[state]
+    cells.append(sc); cells.reverse()
+    return _simplify_orth([[x * grid, y * grid] for x, y in cells])
 
-    def __init__(self, parent, categories, theme):
+
+# ------------------------------------------------------------------ dialogs
+
+class _Dialog(tk.Toplevel):
+    def __init__(self, parent, title, theme):
         super().__init__(parent)
-        self.title("Create Gate")
-        self.transient(parent)
-        self.resizable(False, False)
-        self.configure(bg=theme["panel_bg"])
-        self.result = None
+        self.title(title); self.transient(parent); self.resizable(False, False)
+        self.configure(bg=theme["panel_bg"]); self.theme = theme; self.result = None
+        self.bind("<Escape>", lambda e: self.destroy())
 
-        tk.Label(self, text="Name", bg=theme["panel_bg"], fg=theme["text"]
+    def _buttons(self, ok_cmd=None, ok_label="OK"):
+        t = self.theme
+        f = tk.Frame(self, bg=t["panel_bg"]); f.pack(pady=(0, 10))
+        if ok_cmd:
+            tk.Button(f, text=ok_label, width=10, command=ok_cmd, bg=t["btn_bg"],
+                      fg=t["text"], activebackground=t["btn_active"]).pack(side="left", padx=4)
+        tk.Button(f, text="Cancel", width=10, command=self.destroy, bg=t["btn_bg"],
+                  fg=t["text"], activebackground=t["btn_active"]).pack(side="left", padx=4)
+        return f
+
+    def _show(self, focus=None):
+        if focus: focus.focus_set()
+        self.grab_set(); self.wait_window()
+
+
+class ComponentDialog(_Dialog):
+    def __init__(self, parent, categories, theme):
+        super().__init__(parent, "Create Gate", theme)
+        t = theme
+        tk.Label(self, text="Name", bg=t["panel_bg"], fg=t["text"]
                  ).grid(row=0, column=0, sticky="w", padx=10, pady=(12, 2))
-        self.name = tk.Entry(self, width=30, bg=theme["entry_bg"], fg=theme["text"],
-                             insertbackground=theme["text"])
+        self.name = tk.Entry(self, width=30, bg=t["entry_bg"], fg=t["text"],
+                             insertbackground=t["text"])
         self.name.grid(row=0, column=1, padx=10, pady=(12, 2))
-        tk.Label(self, text="Category", bg=theme["panel_bg"], fg=theme["text"]
+        tk.Label(self, text="Category", bg=t["panel_bg"], fg=t["text"]
                  ).grid(row=1, column=0, sticky="w", padx=10, pady=2)
         self.category = ttk.Combobox(self, values=categories, width=28)
-        self.category.set("Custom")
-        self.category.grid(row=1, column=1, padx=10, pady=2)
-        tk.Label(self, justify="left", bg=theme["panel_bg"], fg=theme["muted"],
-                 text="SWITCHes on the canvas become the inputs and LAMPs the\n"
-                      "outputs, ordered top to bottom. Their names label the pins."
+        self.category.set("Custom"); self.category.grid(row=1, column=1, padx=10, pady=2)
+        tk.Label(self, justify="left", bg=t["panel_bg"], fg=t["muted"],
+                 text="SWITCHes become inputs, LAMPs become outputs, ordered top to bottom."
                  ).grid(row=2, column=0, columnspan=2, padx=10, pady=8)
-
-        buttons = tk.Frame(self, bg=theme["panel_bg"])
-        buttons.grid(row=3, column=0, columnspan=2, pady=(0, 10))
-        tk.Button(buttons, text="Create", width=9, command=self._ok,
-                  bg=theme["btn_bg"], fg=theme["text"],
-                  activebackground=theme["btn_active"]).pack(side="left", padx=4)
-        tk.Button(buttons, text="Cancel", width=9, command=self.destroy,
-                  bg=theme["btn_bg"], fg=theme["text"],
-                  activebackground=theme["btn_active"]).pack(side="left", padx=4)
+        self._buttons(self._ok, "Create")
         self.bind("<Return>", lambda e: self._ok())
-        self.bind("<Escape>", lambda e: self.destroy())
-
-        self.name.focus_set()
-        self.grab_set()
-        self.wait_window()
+        self._show(self.name)
 
     def _ok(self):
-        self.result = (self.name.get(), self.category.get())
-        self.destroy()
+        self.result = (self.name.get(), self.category.get()); self.destroy()
 
 
-class CommentDialog(tk.Toplevel):
-    """Multi-line dialog to create or edit a canvas text comment."""
-
+class CommentDialog(_Dialog):
     def __init__(self, parent, theme, title="Comment", initial=""):
-        super().__init__(parent)
-        self.title(title)
-        self.transient(parent)
-        self.resizable(False, False)
-        self.configure(bg=theme["panel_bg"])
-        self.result = None
-
+        super().__init__(parent, title, theme)
+        t = theme
         tk.Label(self, text="Comment text (Ctrl+Enter to save):",
-                 bg=theme["panel_bg"], fg=theme["text"]
+                 bg=t["panel_bg"], fg=t["text"]
                  ).pack(anchor="w", padx=10, pady=(10, 4))
-        self.text = tk.Text(self, width=36, height=5, wrap="word",
-                            bg=theme["entry_bg"], fg=theme["text"],
-                            insertbackground=theme["text"],
-                            font=("Helvetica", 10))
+        self.text = tk.Text(self, width=36, height=5, wrap="word", bg=t["entry_bg"],
+                            fg=t["text"], insertbackground=t["text"], font=("Helvetica", 10))
         self.text.pack(padx=10, pady=4)
-        if initial:
-            self.text.insert("1.0", initial)
-
-        buttons = tk.Frame(self, bg=theme["panel_bg"])
-        buttons.pack(pady=(4, 10))
-        tk.Button(buttons, text="Save", width=9, command=self._ok,
-                  bg=theme["btn_bg"], fg=theme["text"],
-                  activebackground=theme["btn_active"]).pack(side="left", padx=4)
-        tk.Button(buttons, text="Cancel", width=9, command=self.destroy,
-                  bg=theme["btn_bg"], fg=theme["text"],
-                  activebackground=theme["btn_active"]).pack(side="left", padx=4)
+        if initial: self.text.insert("1.0", initial)
+        self._buttons(self._ok, "Save")
         self.text.bind("<Control-Return>", lambda e: (self._ok(), "break")[1])
-        self.bind("<Escape>", lambda e: self.destroy())
-
-        self.text.focus_set()
-        self.grab_set()
-        self.wait_window()
+        self._show(self.text)
 
     def _ok(self):
-        self.result = self.text.get("1.0", "end-1c").strip()
-        self.destroy()
+        self.result = self.text.get("1.0", "end-1c").strip(); self.destroy()
 
 
-class BitsDialog(tk.Toplevel):
-    """Dialog to change the bit width of a ParametricGate. Sets .result."""
-
+class BitsDialog(_Dialog):
     def __init__(self, parent, node, theme):
-        super().__init__(parent)
-        self.title("Set Bits")
-        self.transient(parent)
-        self.resizable(False, False)
-        self.configure(bg=theme["panel_bg"])
+        super().__init__(parent, "Set Bits", theme)
+        t = theme
         self.node = node
-        self.result = None
-
-        tk.Label(
-            self, text=f"{node.kind} ({node.name})",
-            font=("Helvetica", 10, "bold"),
-            bg=theme["panel_bg"], fg=theme["text"],
-        ).pack(anchor="w", padx=12, pady=(10, 4))
-
-        row = tk.Frame(self, bg=theme["panel_bg"])
-        row.pack(fill="x", padx=12, pady=4)
-        tk.Label(
-            row, text=f"{node.bits_label} ({node.min_bits}\u2013{node.max_bits}):",
-            bg=theme["panel_bg"], fg=theme["text"],
-        ).pack(side="left")
-
+        tk.Label(self, text=f"{node.kind} ({node.name})", font=("Helvetica", 10, "bold"),
+                 bg=t["panel_bg"], fg=t["text"]).pack(anchor="w", padx=12, pady=(10, 4))
+        row = tk.Frame(self, bg=t["panel_bg"]); row.pack(fill="x", padx=12, pady=4)
+        tk.Label(row, text=f"{node.bits_label} ({node.min_bits}\u2013{node.max_bits}):",
+                 bg=t["panel_bg"], fg=t["text"]).pack(side="left")
         self.var = tk.StringVar(value=str(node.bits))
-        self.spin = tk.Spinbox(
-            row, from_=node.min_bits, to=node.max_bits,
-            textvariable=self.var, width=5, justify="center",
-            bg=theme["entry_bg"], fg=theme["text"],
-            buttonbackground=theme["btn_bg"],
-            insertbackground=theme["text"],
-        )
+        self.spin = tk.Spinbox(row, from_=node.min_bits, to=node.max_bits, textvariable=self.var,
+                               width=5, justify="center", bg=t["entry_bg"], fg=t["text"],
+                               buttonbackground=t["btn_bg"], insertbackground=t["text"])
         self.spin.pack(side="right", padx=(10, 0))
-
-        self.preview = tk.Label(
-            self, text="", bg=theme["panel_bg"], fg=theme["muted"],
-        )
+        self.preview = tk.Label(self, text="", bg=t["panel_bg"], fg=t["muted"])
         self.preview.pack(anchor="w", padx=12, pady=(2, 8))
         self.var.trace_add("write", lambda *_: self._update_preview())
         self._update_preview()
-
-        buttons = tk.Frame(self, bg=theme["panel_bg"])
-        buttons.pack(pady=(0, 10))
-        tk.Button(buttons, text="Apply", width=9, command=self._ok,
-                  bg=theme["btn_bg"], fg=theme["text"],
-                  activebackground=theme["btn_active"]).pack(side="left", padx=4)
-        tk.Button(buttons, text="Cancel", width=9, command=self.destroy,
-                  bg=theme["btn_bg"], fg=theme["text"],
-                  activebackground=theme["btn_active"]).pack(side="left", padx=4)
+        self._buttons(self._ok, "Apply")
         self.bind("<Return>", lambda e: self._ok())
-        self.bind("<Escape>", lambda e: self.destroy())
-
-        self.spin.focus_set()
         self.spin.selection_range(0, "end")
-        self.grab_set()
-        self.wait_window()
+        self._show(self.spin)
 
     def _parsed_bits(self):
-        try:
-            bits = int(self.var.get().strip())
-        except ValueError:
-            return None
-        if self.node.min_bits <= bits <= self.node.max_bits:
-            return bits
-        return None
+        try: bits = int(self.var.get().strip())
+        except ValueError: return None
+        return bits if self.node.min_bits <= bits <= self.node.max_bits else None
 
     def _update_preview(self):
         bits = self._parsed_bits()
         if bits is None:
-            self.preview.config(
-                text=f"Enter a whole number from {self.node.min_bits} to {self.node.max_bits}."
-            )
+            self.preview.config(text=f"Enter a whole number from {self.node.min_bits} to {self.node.max_bits}.")
             return
-        in_names, out_names = self.node.pins(bits)
-        kind = self.node.kind
-        if kind == "DECODER":
-            desc = f"{bits}-to-{2 ** bits} decoder"
-        elif kind == "ENCODER":
-            desc = f"{2 ** bits}-to-{bits} priority encoder"
-        elif kind == "MUX":
-            desc = f"{2 ** bits}-to-1 multiplexer"
-        elif kind == "DEMUX":
-            desc = f"1-to-{2 ** bits} demultiplexer"
-        else:
-            desc = f"{bits}-bit {kind.lower()}"
-        self.preview.config(
-            text=f"{desc} ({len(in_names)} in, {len(out_names)} out)"
-        )
+        n_in, n_out = (len(x) for x in self.node.pins(bits))
+        k = self.node.kind
+        desc = {"DECODER": f"{bits}-to-{2 ** bits} decoder",
+                "ENCODER": f"{2 ** bits}-to-{bits} priority encoder",
+                "MUX": f"{2 ** bits}-to-1 multiplexer",
+                "DEMUX": f"1-to-{2 ** bits} demultiplexer"}.get(k, f"{bits}-bit {k.lower()}")
+        self.preview.config(text=f"{desc} ({n_in} in, {n_out} out)")
 
     def _ok(self):
         bits = self._parsed_bits()
         if bits is None:
-            messagebox.showerror(
-                "Set Bits",
-                f"{self.node.kind} supports {self.node.min_bits} to {self.node.max_bits} bits.",
-                parent=self,
-            )
-            return
-        self.result = bits
-        self.destroy()
+            messagebox.showerror("Set Bits",
+                                 f"{self.node.kind} supports {self.node.min_bits} to {self.node.max_bits} bits.",
+                                 parent=self); return
+        self.result = bits; self.destroy()
 
 
 class TruthTableWindow(tk.Toplevel):
-    """Read-only table of every switch combination and the resulting lamps."""
-
     def __init__(self, parent, input_names, output_names, rows, theme):
         super().__init__(parent)
-        self.title("Truth Table")
-        self.configure(bg=theme["panel_bg"])
+        self.title("Truth Table"); self.configure(bg=theme["panel_bg"])
         self.geometry("+%d+%d" % (parent.winfo_rootx() + 60, parent.winfo_rooty() + 60))
-
         n_in = len(input_names)
         headings = list(input_names) + [""] + list(output_names)
         ids = [f"c{i}" for i in range(len(headings))]
         tree = ttk.Treeview(self, columns=ids, show="headings",
                             height=min(len(rows), 16), selectmode="none")
         for i, (cid, text) in enumerate(zip(ids, headings)):
-            spacer = i == n_in
             tree.heading(cid, text=text)
-            tree.column(cid, width=14 if spacer else max(60, 9 * len(text) + 20),
-                        anchor="center", stretch=not spacer)
+            tree.column(cid, width=14 if i == n_in else max(60, 9 * len(text) + 20),
+                        anchor="center", stretch=(i != n_in))
         tree.tag_configure("odd", background=theme["table_odd"])
         for k, (ins, outs) in enumerate(rows):
-            values = [int(v) for v in ins] + [""] + [int(v) for v in outs]
-            tree.insert("", "end", values=values, tags=("odd",) if k % 2 else ())
-
+            tree.insert("", "end",
+                        values=[int(v) for v in ins] + [""] + [int(v) for v in outs],
+                        tags=("odd",) if k % 2 else ())
         scroll = ttk.Scrollbar(self, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=scroll.set)
-        tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        tree.pack(side="left", fill="both", expand=True); scroll.pack(side="right", fill="y")
         self.bind("<Escape>", lambda e: self.destroy())
 
 
-# ------------------------------------------------------------------ app
+# -------------------------------------------------------------------- app
 
 class App(tk.Tk):
     def __init__(self):
@@ -639,282 +549,219 @@ class App(tk.Tk):
 
         self.library = Library()
         self.circuit = Circuit(self.library)
-        self.layout = {}            # node id -> [wx, wy]
-        self.wire_paths = {}        # (dst_id, slot) -> [[wx, wy], ...]
-        self.strokes = []           # [{"points": [[wx, wy], ...], "color": str|None}]
-        self.comments = []          # [{"id": int, "x": float, "y": float, "text": str}]
-        self._comment_boxes = {}    # comment id -> world (x0, y0, x1, y1)
+        self.layout = {}
+        self.wire_paths = {}
+        self._route_cache = {}
+        self.strokes = []
+        self.comments = []
+        self._comment_boxes = {}
         self._next_comment_id = 1
         self.path = None
-        self.placing = None         # kind waiting for a canvas click
-        self.tool = "select"        # "select", "pan", "delete_link", "pen", or "text"
+        self._saved_snapshot = None
+        self.placing = None
+        self.tool = "select"
         self.pen_color_idx = 0
         self.snap_enabled = True
         self.dark_mode = False
         self.zoom = 1.0
-        self.pan_x = 0.0
-        self.pan_y = 0.0
+        self.pan_x = self.pan_y = 0.0
         self._space_down = False
         self._pan_drag = None
+        self._eraser_pos = None
         self.drag = None
-        self.wire_draft = None      # active click-through-grid wire draft
-        self.selected_wire = None   # (dst_id, slot) or None
-        self.selected_node = None   # node or None
+        self.wire_draft = None
+        self.selected_nodes = set()
+        self.selected_wires = set()
+        self.selected_comments = set()
+        self.selected_strokes = set()
+        self.probes = []
+        self.junctions = []
+        self._undo_stack = []
+        self._redo_stack = []
+        self._history_before = None
+        self._clipboard = None
 
-        self.ttk_style = ttk.Style(self)
-        self.ttk_style.theme_use("clam")
-
-        self._build_ui()
-        self._apply_theme()
-        self._load_library()
+        self.ttk_style = ttk.Style(self); self.ttk_style.theme_use("clam")
+        self._build_ui(); self._apply_theme(); self._load_library()
         self._update_title()
+        self._saved_snapshot = self._current_snapshot()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    # ---- properties (compat with old call sites) ----------------------
+
+    @property
+    def theme(self): return THEMES["dark" if self.dark_mode else "light"]
+
+    @property
+    def selected_node(self):
+        if len(self.selected_nodes) == 1:
+            return self.circuit.nodes.get(next(iter(self.selected_nodes)))
+        return None
+
+    @selected_node.setter
+    def selected_node(self, node):
+        self.selected_nodes.clear()
+        if node is not None: self.selected_nodes.add(node.id)
+
+    @property
+    def selected_wire(self):
+        return next(iter(self.selected_wires)) if len(self.selected_wires) == 1 else None
+
+    @selected_wire.setter
+    def selected_wire(self, wire):
+        self.selected_wires.clear()
+        if wire is not None: self.selected_wires.add(wire)
+
+    # ---- transforms ---------------------------------------------------
+
+    def w2s(self, wx, wy): return wx * self.zoom + self.pan_x, wy * self.zoom + self.pan_y
+    def s2w(self, sx, sy): return (sx - self.pan_x) / self.zoom, (sy - self.pan_y) / self.zoom
+    def _lw(self, base=2): return max(1, round(base * self.zoom))
+    def _font(self, size, weight=""):
+        px = max(5, round(size * self.zoom))
+        return ("Helvetica", px, weight) if weight else ("Helvetica", px)
+
+    # ---- UI construction ---------------------------------------------
 
     def _set_app_icon(self):
         ico = _resource_path(os.path.join("assets", "icon.ico"))
         png = _resource_path(os.path.join("assets", "icon.png"))
         if os.path.exists(ico):
-            try:
-                self.iconbitmap(ico)
-            except tk.TclError:
-                pass
+            try: self.iconbitmap(ico)
+            except tk.TclError: pass
         if os.path.exists(png):
             try:
                 self._icon_img = tk.PhotoImage(file=png)
                 self.iconphoto(True, self._icon_img)
-            except tk.TclError:
-                pass
-
-    @property
-    def theme(self):
-        return THEMES["dark" if self.dark_mode else "light"]
-
-    # ---- world / screen transforms
-
-    def w2s(self, wx, wy):
-        return wx * self.zoom + self.pan_x, wy * self.zoom + self.pan_y
-
-    def s2w(self, sx, sy):
-        return (sx - self.pan_x) / self.zoom, (sy - self.pan_y) / self.zoom
-
-    def _lw(self, base=2):
-        return max(1, round(base * self.zoom))
-
-    def _font(self, size, weight=""):
-        px = max(5, round(size * self.zoom))
-        return ("Helvetica", px, weight) if weight else ("Helvetica", px)
-
-    # ---- widgets
+            except tk.TclError: pass
 
     def _build_ui(self):
-        # Row 1: File, circuit actions, toggles, status
-        self.bar1 = tk.Frame(self)
-        self.bar1.pack(fill="x")
-
+        self.bar1 = tk.Frame(self); self.bar1.pack(fill="x")
         self.menu_buttons = []
-        for text, cmd in (("New File", self.new_file),
-                          ("Open File", self.open_file),
-                          ("Save File", self.save_file),
-                          ("Create Gate", self.create_gate),
-                          ("Clear Board", self.clear_board),
-                          ("Truth Table", self.show_truth_table)):
-            btn = tk.Button(self.bar1, text=text, command=cmd, relief="flat",
-                            padx=9, pady=5)
-            btn.pack(side="left")
-            self.menu_buttons.append(btn)
+        for text, cmd in (("New File", self.new_file), ("Open File", self.open_file),
+                          ("Save File", self.save_file), ("Templates", self.show_templates),
+                          ("Key List", self.show_key_list), ("Create Gate", self.create_gate),
+                          ("Clear Board", self.clear_board), ("Truth Table", self.show_truth_table),
+                          ("Undo", self.undo), ("Redo", self.redo)):
+            b = tk.Button(self.bar1, text=text, command=cmd, relief="flat", padx=9, pady=5)
+            b.pack(side="left"); self.menu_buttons.append(b)
 
         self.sep1 = tk.Frame(self.bar1, width=1)
         self.sep1.pack(side="left", fill="y", padx=5, pady=4)
 
-        self.snap_btn = tk.Button(self.bar1, text="Snap: ON",
-                                  command=self.toggle_snap, relief="flat",
-                                  padx=9, pady=5)
-        self.snap_btn.pack(side="left")
-
-        self.theme_btn = tk.Button(self.bar1, text="Dark Mode",
-                                   command=self.toggle_dark_mode, relief="flat",
-                                   padx=9, pady=5)
-        self.theme_btn.pack(side="left")
-
-        self.status = tk.Label(self.bar1, text="")
-        self.status.pack(side="right", padx=10)
-
-        self.mid_divider = tk.Frame(self, height=1)
-        self.mid_divider.pack(fill="x")
-
-        # Row 2: Tools, rename, pen ink, zoom controls
-        self.bar2 = tk.Frame(self)
-        self.bar2.pack(fill="x")
-
-        self.tool_buttons = {}
-        for key, label in (("select", "Select"),
-                           ("pan", "Pan"),
-                           ("delete_link", "Delete Link"),
-                           ("pen", "Pen"),
-                           ("text", "Text Box")):
-            cmd = self.on_delete_link_btn if key == "delete_link" else (
-                lambda k=key: self.set_tool(k)
-            )
-            btn = tk.Button(self.bar2, text=label, command=cmd,
-                            relief="flat", padx=9, pady=5)
-            btn.pack(side="left")
-            self.tool_buttons[key] = btn
-
-        self.rename_btn = tk.Button(self.bar2, text="Rename",
-                                    command=self.rename_selected,
-                                    relief="flat", padx=9, pady=5)
-        self.rename_btn.pack(side="left")
-
-        self.bits_btn = tk.Button(self.bar2, text="Set Bits",
-                                  command=self.set_bits_selected,
+        self.snap_btn = tk.Button(self.bar1, text="Snap: ON", command=self.toggle_snap,
                                   relief="flat", padx=9, pady=5)
-        self.bits_btn.pack(side="left")
+        self.snap_btn.pack(side="left")
+        self.theme_btn = tk.Button(self.bar1, text="Dark Mode",
+                                   command=self.toggle_dark_mode, relief="flat", padx=9, pady=5)
+        self.theme_btn.pack(side="left")
+        self.status = tk.Label(self.bar1, text=""); self.status.pack(side="right", padx=10)
 
-        self.pen_color_btn = tk.Button(self.bar2, text="Ink: Auto",
-                                       command=self.cycle_pen_color,
+        self.mid_divider = tk.Frame(self, height=1); self.mid_divider.pack(fill="x")
+
+        self.bar2 = tk.Frame(self); self.bar2.pack(fill="x")
+        self.tool_buttons = {}
+        for key, label in (("select", "Select"), ("select_box", "Select Box"), ("pan", "Pan"),
+                           ("omni_eraser", "Omni-Eraser"), ("pen", "Pen"), ("text", "Text Box")):
+            b = tk.Button(self.bar2, text=label, command=lambda k=key: self.set_tool(k),
+                          relief="flat", padx=9, pady=5)
+            b.pack(side="left"); self.tool_buttons[key] = b
+
+        self.rename_btn = tk.Button(self.bar2, text="Rename", command=self.rename_selected,
+                                    relief="flat", padx=9, pady=5); self.rename_btn.pack(side="left")
+        self.bits_btn = tk.Button(self.bar2, text="Set Bits", command=self.set_bits_selected,
+                                  relief="flat", padx=9, pady=5); self.bits_btn.pack(side="left")
+        self.pen_color_btn = tk.Button(self.bar2, text="Ink: Auto", command=self.cycle_pen_color,
                                        relief="flat", padx=8, pady=5)
         self.pen_color_btn.pack(side="left")
+        self.sep2 = tk.Frame(self.bar2, width=1); self.sep2.pack(side="left", fill="y", padx=5, pady=4)
 
-        self.sep2 = tk.Frame(self.bar2, width=1)
-        self.sep2.pack(side="left", fill="y", padx=5, pady=4)
+        self.zoom_label = tk.Label(self.bar2, text="Zoom:"); self.zoom_label.pack(side="left", padx=(2, 2))
+        for label, cmd in ((" - ", lambda: self.zoom_center(1 / 1.15)),
+                           ("100%", self.reset_view),
+                           (" + ", lambda: self.zoom_center(1.15))):
+            b = tk.Button(self.bar2, text=label, command=cmd, relief="flat", padx=5, pady=5)
+            b.pack(side="left")
+            if label == "100%": self.zoom_reset_btn = b
 
-        self.zoom_label = tk.Label(self.bar2, text="Zoom:")
-        self.zoom_label.pack(side="left", padx=(2, 2))
-        self.zoom_out_btn = tk.Button(self.bar2, text=" - ",
-                                      command=lambda: self.zoom_center(1 / 1.15),
-                                      relief="flat", padx=5, pady=5)
-        self.zoom_out_btn.pack(side="left")
-        self.zoom_reset_btn = tk.Button(self.bar2, text="100%",
-                                        command=self.reset_view,
-                                        relief="flat", padx=7, pady=5)
-        self.zoom_reset_btn.pack(side="left")
-        self.zoom_in_btn = tk.Button(self.bar2, text=" + ",
-                                     command=lambda: self.zoom_center(1.15),
-                                     relief="flat", padx=5, pady=5)
-        self.zoom_in_btn.pack(side="left")
+        self.top_divider = tk.Frame(self, height=2); self.top_divider.pack(fill="x")
 
-        self.top_divider = tk.Frame(self, height=2)
-        self.top_divider.pack(fill="x")
-
-        # Main workspace: sidebar + canvas
-        self.body = tk.Frame(self)
-        self.body.pack(fill="both", expand=True)
-
-        self.sidebar = tk.Frame(self.body, width=180)
-        self.sidebar.pack(side="left", fill="y")
+        self.body = tk.Frame(self); self.body.pack(fill="both", expand=True)
+        self.sidebar = tk.Frame(self.body, width=180); self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
         self.tree = ttk.Treeview(self.sidebar, show="tree", selectmode="browse")
         self.tree.column("#0", width=160)
         scroll = ttk.Scrollbar(self.sidebar, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y"); self.tree.pack(side="left", fill="both", expand=True)
         self.tree.bind("<<TreeviewSelect>>", self.on_pick)
-        self.side_divider = tk.Frame(self.body, width=2)
-        self.side_divider.pack(side="left", fill="y")
+        self.side_divider = tk.Frame(self.body, width=2); self.side_divider.pack(side="left", fill="y")
 
         self.canvas = tk.Canvas(self.body, highlightthickness=0)
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.canvas.bind("<ButtonPress-1>", self.on_press)
-        self.canvas.bind("<B1-Motion>", self.on_motion)
-        self.canvas.bind("<Motion>", self.on_hover)
-        self.canvas.bind("<ButtonRelease-1>", self.on_release)
-        self.canvas.bind("<Double-Button-1>", self.on_double_click)
-        self.canvas.bind("<ButtonPress-2>", self.on_pan_press)
-        self.canvas.bind("<B2-Motion>", self.on_pan_motion)
-        self.canvas.bind("<ButtonRelease-2>", self.on_pan_release)
-        self.canvas.bind("<ButtonPress-3>", self.on_right_click)
-        self.canvas.bind("<MouseWheel>", self.on_wheel)
-        self.canvas.bind("<Button-4>", lambda e: self.zoom_at(e.x, e.y, 1.15))
-        self.canvas.bind("<Button-5>", lambda e: self.zoom_at(e.x, e.y, 1 / 1.15))
-        self.canvas.bind("<Configure>", lambda e: self.redraw())
+        for seq, fn in (
+            ("<ButtonPress-1>", self.on_press), ("<B1-Motion>", self.on_motion),
+            ("<ButtonRelease-1>", self.on_release), ("<Motion>", self.on_hover),
+            ("<Double-Button-1>", self.on_double_click), ("<ButtonPress-2>", self.on_pan_press),
+            ("<B2-Motion>", self.on_pan_motion), ("<ButtonRelease-2>", self.on_pan_release),
+            ("<ButtonPress-3>", self.on_right_click), ("<MouseWheel>", self.on_wheel),
+            ("<Button-4>", lambda e: self.zoom_at(e.x, e.y, 1.15)),
+            ("<Button-5>", lambda e: self.zoom_at(e.x, e.y, 1 / 1.15)),
+            ("<Leave>", self._on_canvas_leave), ("<Configure>", lambda e: self.redraw()),
+        ):
+            self.canvas.bind(seq, fn)
 
-        self.bind("<Escape>", self._on_escape)
-        self.bind("<Delete>", self._on_delete_key)
-        self.bind("<BackSpace>", self._on_delete_key)
-        self.bind("<F2>", lambda e: self.rename_selected())
-        self.bind("<KeyPress-space>", self._on_space_down)
-        self.bind("<KeyRelease-space>", self._on_space_up)
+        for seq, fn in (
+            ("<Escape>", self._on_escape), ("<Delete>", self._on_delete_key),
+            ("<BackSpace>", self._on_delete_key), ("<Control-a>", self._on_select_all),
+            ("<Control-A>", self._on_select_all), ("<Control-z>", self.undo),
+            ("<Control-Z>", self.undo), ("<Control-y>", self.redo),
+            ("<Control-Y>", self.redo), ("<Control-c>", self.copy_selection),
+            ("<Control-C>", self.copy_selection), ("<Control-v>", self.paste_selection),
+            ("<Control-V>", self.paste_selection), ("<KeyPress-p>", self.toggle_signal_probe),
+            ("<KeyPress-P>", self.toggle_signal_probe), ("<F2>", lambda e: self.rename_selected()),
+            ("<KeyPress-space>", self._on_space_down),
+            ("<KeyRelease-space>", self._on_space_up),
+        ):
+            self.bind(seq, fn)
+        for key in "1234567890":
+            self.bind(f"<KeyPress-{key}>", self._on_number_shortcut)
+        self.bind("<KeyPress-parenright>", self._on_number_shortcut)
 
     def _apply_theme(self):
         t = self.theme
         self.configure(bg=t["panel_bg"])
-        for bar in (self.bar1, self.bar2):
-            bar.configure(bg=t["panel_bg"])
-        self.body.configure(bg=t["bg"])
-        self.sidebar.configure(bg=t["panel_bg"])
-        self.canvas.configure(bg=t["bg"])
-        self.top_divider.configure(bg=t["border"])
-        self.mid_divider.configure(bg=t["border"])
-        self.side_divider.configure(bg=t["border"])
-        self.sep1.configure(bg=t["border"])
-        self.sep2.configure(bg=t["border"])
+        for w in (self.bar1, self.bar2, self.sidebar): w.configure(bg=t["panel_bg"])
+        self.body.configure(bg=t["bg"]); self.canvas.configure(bg=t["bg"])
+        for w in (self.top_divider, self.mid_divider, self.side_divider, self.sep1, self.sep2):
+            w.configure(bg=t["border"])
         self.status.configure(bg=t["panel_bg"])
         self.zoom_label.configure(bg=t["panel_bg"], fg=t["muted"])
-
-        for btn in (self.menu_buttons + [
-            self.rename_btn, self.bits_btn, self.zoom_out_btn,
-            self.zoom_reset_btn, self.zoom_in_btn
-        ]):
-            btn.configure(bg=t["btn_bg"], fg=t["text"],
-                          activebackground=t["btn_active"],
-                          activeforeground=t["text"])
-
-        for key, btn in self.tool_buttons.items():
-            active = self.tool == key
-            on_bg = t["btn_danger_on"] if key == "delete_link" else t["btn_on"]
-            btn.configure(bg=on_bg if active else t["btn_bg"],
-                          fg=t["text"],
-                          activebackground=t["btn_active"],
-                          activeforeground=t["text"])
-
-        color_name, color_hex = PEN_COLORS[self.pen_color_idx]
-        self.pen_color_btn.configure(
-            text=f"Ink: {color_name}",
-            bg=t["btn_bg"],
-            fg=color_hex or t["text"],
-            activebackground=t["btn_active"],
-            activeforeground=color_hex or t["text"],
-        )
-
-        self.snap_btn.configure(
-            text="Snap: ON" if self.snap_enabled else "Snap: OFF",
-            bg=t["btn_on"] if self.snap_enabled else t["btn_bg"],
-            fg=t["text"],
-            activebackground=t["btn_active"],
-            activeforeground=t["text"],
-        )
-        self.theme_btn.configure(
-            text="Light Mode" if self.dark_mode else "Dark Mode",
-            bg=t["btn_on"] if self.dark_mode else t["btn_bg"],
-            fg=t["text"],
-            activebackground=t["btn_active"],
-            activeforeground=t["text"],
-        )
+        for b in self.menu_buttons + [self.rename_btn, self.bits_btn, self.zoom_reset_btn]:
+            b.configure(bg=t["btn_bg"], fg=t["text"],
+                        activebackground=t["btn_active"], activeforeground=t["text"])
+        for key, b in self.tool_buttons.items():
+            on_bg = t["btn_danger_on"] if key == "omni_eraser" else t["btn_on"]
+            b.configure(bg=on_bg if self.tool == key else t["btn_bg"], fg=t["text"],
+                        activebackground=t["btn_active"], activeforeground=t["text"])
+        name, hexc = PEN_COLORS[self.pen_color_idx]
+        self.pen_color_btn.configure(text=f"Ink: {name}", bg=t["btn_bg"],
+                                     fg=hexc or t["text"], activebackground=t["btn_active"],
+                                     activeforeground=hexc or t["text"])
+        self.snap_btn.configure(text="Snap: ON" if self.snap_enabled else "Snap: OFF",
+                                bg=t["btn_on"] if self.snap_enabled else t["btn_bg"],
+                                fg=t["text"], activebackground=t["btn_active"], activeforeground=t["text"])
+        self.theme_btn.configure(text="Light Mode" if self.dark_mode else "Dark Mode",
+                                 bg=t["btn_on"] if self.dark_mode else t["btn_bg"],
+                                 fg=t["text"], activebackground=t["btn_active"], activeforeground=t["text"])
         self._update_zoom_label()
-
-        self.ttk_style.configure(
-            "Treeview",
-            background=t["tree_bg"],
-            fieldbackground=t["tree_bg"],
-            foreground=t["text"],
-            borderwidth=0,
-        )
-        self.ttk_style.map(
-            "Treeview",
-            background=[("selected", t["tree_sel"])],
-            foreground=[("selected", t["text"])],
-        )
-        self.ttk_style.configure(
-            "Treeview.Heading",
-            background=t["panel_bg"],
-            foreground=t["text"],
-        )
-        self.ttk_style.configure(
-            "TCombobox",
-            fieldbackground=t["entry_bg"],
-            background=t["btn_bg"],
-            foreground=t["text"],
-        )
+        self.ttk_style.configure("Treeview", background=t["tree_bg"], fieldbackground=t["tree_bg"],
+                                 foreground=t["text"], borderwidth=0)
+        self.ttk_style.map("Treeview", background=[("selected", t["tree_sel"])],
+                           foreground=[("selected", t["text"])])
+        self.ttk_style.configure("Treeview.Heading", background=t["panel_bg"], foreground=t["text"])
+        self.ttk_style.configure("TCombobox", fieldbackground=t["entry_bg"],
+                                 background=t["btn_bg"], foreground=t["text"])
         self.redraw()
 
     def _update_zoom_label(self):
@@ -924,158 +771,141 @@ class App(tk.Tk):
         self.title(f"Logic Gates v2 - {self.path or 'untitled'}")
 
     def say(self, msg="", ok=False):
-        t = self.theme
-        self.status.config(text=msg, fg=t["status_ok"] if ok else t["status_err"])
+        self.status.config(text=msg, fg=self.theme["status_ok"] if ok else self.theme["status_err"])
 
     def _typing_in_input(self):
         return isinstance(self.focus_get(), (tk.Entry, tk.Text, ttk.Combobox))
 
+    # ---- shortcuts ----------------------------------------------------
+
+    def _on_number_shortcut(self, event):
+        if self._typing_in_input(): return
+        mapping = {"1": "AND", "2": "OR", "3": "NOT", "4": "NAND", "5": "NOR",
+                   "6": "XOR", "7": "XNOR", "8": "SWITCH", "9": "BUTTON", "0": "LAMP"}
+        kind = "7-SEGMENT" if (event.keysym == "parenright"
+                               or (event.keysym == "0" and (event.state & 0x0001))) \
+            else mapping.get(event.keysym)
+        if not kind: return
+        available = {k for kinds in self.library.categories().values() for k in kinds}
+        if kind not in available: return
+        self.set_tool("select"); self.arm(kind)
+        self.say(f"{kind}: click the board to place it", ok=True)
+        return "break"
+
     def _on_escape(self, _event=None):
-        self.arm(None)
-        self.wire_draft = None
-        self.selected_wire = None
-        self.selected_node = None
-        if self.tool != "select":
-            self.set_tool("select")
-        else:
-            self.redraw()
+        self.arm(None); self.wire_draft = None; self.drag = None
+        self._commit_history(); self._clear_selection()
+        if self.tool != "select": self.set_tool("select")
+        else: self.say(""); self.redraw()
 
     def _on_delete_key(self, _event=None):
-        if self._typing_in_input():
-            return
-        if self.selected_wire:
-            self._delete_wire(*self.selected_wire)
-        elif self.selected_node:
-            self.delete(self.selected_node)
+        if self._typing_in_input() or not self._has_selection(): return
+        self._begin_history(); self._delete_selection(); self._commit_history()
+
+    def _on_select_all(self, _event=None):
+        if self._typing_in_input(): return
+        self._clear_selection()
+        self.selected_nodes.update(self.circuit.nodes.keys())
+        for dst in self.circuit.nodes.values():
+            for slot, src in enumerate(dst.inputs):
+                if src: self.selected_wires.add((dst.id, slot))
+        self.selected_comments.update(c["id"] for c in self.comments)
+        self.selected_strokes.update(id(s) for s in self.strokes)
+        if self._has_selection(): self._announce_selection()
+        self.redraw(); return "break"
+
+    def _on_canvas_leave(self, _event=None):
+        if self._eraser_pos is not None:
+            self._eraser_pos = None; self.redraw()
 
     def _on_space_down(self, _event=None):
-        if self._typing_in_input() or self._space_down:
-            return
-        self._space_down = True
-        self.canvas.config(cursor="fleur")
+        if self._typing_in_input() or self._space_down: return
+        self._space_down = True; self.canvas.config(cursor="fleur")
 
     def _on_space_up(self, _event=None):
-        if not self._space_down:
-            return
-        self._space_down = False
-        self._pan_drag = None
-        self._restore_cursor()
+        if not self._space_down: return
+        self._space_down = False; self._pan_drag = None; self._restore_cursor()
 
     def _restore_cursor(self):
-        cursors = {
-            "select": "crosshair" if self.placing else "",
-            "pan": "fleur",
-            "delete_link": "X_cursor",
-            "pen": "pencil",
-            "text": "xterm",
-        }
+        cursors = {"select": "crosshair" if self.placing else "", "select_box": "crosshair",
+                   "pan": "fleur", "omni_eraser": "crosshair", "pen": "pencil", "text": "xterm"}
         self.canvas.config(cursor=cursors[self.tool])
 
-    # ---- zoom & pan
+    # ---- zoom & pan ---------------------------------------------------
 
-    def on_wheel(self, e):
-        factor = 1.15 if e.delta > 0 else 1 / 1.15
-        self.zoom_at(e.x, e.y, factor)
+    def on_wheel(self, e): self.zoom_at(e.x, e.y, 1.15 if e.delta > 0 else 1 / 1.15)
 
     def zoom_at(self, sx, sy, factor):
-        new_zoom = max(MIN_ZOOM, min(MAX_ZOOM, round(self.zoom * factor, 4)))
-        if new_zoom == self.zoom:
-            return
+        nz = max(MIN_ZOOM, min(MAX_ZOOM, round(self.zoom * factor, 4)))
+        if nz == self.zoom: return
         wx, wy = self.s2w(sx, sy)
-        self.zoom = new_zoom
-        self.pan_x = sx - wx * self.zoom
-        self.pan_y = sy - wy * self.zoom
-        self._update_zoom_label()
-        self.redraw()
+        self.zoom = nz; self.pan_x = sx - wx * nz; self.pan_y = sy - wy * nz
+        self._update_zoom_label(); self.redraw()
 
     def zoom_center(self, factor):
-        w = max(self.canvas.winfo_width(), 200)
-        h = max(self.canvas.winfo_height(), 200)
+        w, h = max(self.canvas.winfo_width(), 200), max(self.canvas.winfo_height(), 200)
         self.zoom_at(w / 2, h / 2, factor)
 
     def reset_view(self):
-        self.zoom = 1.0
-        self.pan_x = 0.0
-        self.pan_y = 0.0
-        self._update_zoom_label()
-        self.redraw()
+        self.zoom = 1.0; self.pan_x = self.pan_y = 0.0
+        self._update_zoom_label(); self.redraw()
 
     def on_pan_press(self, e):
         self._pan_drag = {"sx": e.x, "sy": e.y, "px": self.pan_x, "py": self.pan_y}
         self.canvas.config(cursor="fleur")
 
     def on_pan_motion(self, e):
-        if not self._pan_drag:
-            return
+        if not self._pan_drag: return
         self.pan_x = self._pan_drag["px"] + (e.x - self._pan_drag["sx"])
         self.pan_y = self._pan_drag["py"] + (e.y - self._pan_drag["sy"])
         self.redraw()
 
     def on_pan_release(self, _e=None):
         self._pan_drag = None
-        if not self._space_down:
-            self._restore_cursor()
+        if not self._space_down: self._restore_cursor()
 
-    # ---- toolbar toggles
-
-    def on_delete_link_btn(self):
-        """Delete the currently selected link, or toggle Delete Link tool mode."""
-        if self.selected_wire:
-            self._delete_wire(*self.selected_wire)
-            return
-        self.set_tool("select" if self.tool == "delete_link" else "delete_link")
+    # ---- toolbar actions ---------------------------------------------
 
     def rename_selected(self):
-        """Rename the currently selected part, or prompt how to select one."""
-        if self._typing_in_input():
-            return
-        if self.selected_node and self.selected_node.id in self.circuit.nodes:
-            self.rename(self.selected_node)
+        if self._typing_in_input(): return
+        if len(self.selected_nodes) == 1:
+            node = self.selected_node
+            if node: self.rename(node)
+        elif len(self.selected_nodes) > 1:
+            self.say("Select a single part to rename it")
         else:
             self.say("Click a part to select it, then click Rename (or press F2)")
 
     def set_bits_selected(self):
-        """Change bit width of the selected adder, encoder, decoder, or mux/demux."""
-        if self._typing_in_input():
-            return
+        if self._typing_in_input(): return
+        if len(self.selected_nodes) > 1:
+            self.say("Select a single part to change its bit width"); return
         node = self.selected_node
         if node and node.id in self.circuit.nodes:
-            if isinstance(node, ParametricGate):
-                self.set_bits(node)
-            else:
-                self.say(f"'{node.name}' does not have a configurable bit width")
+            if isinstance(node, ParametricGate): self.set_bits(node)
+            else: self.say(f"'{node.name}' does not have a configurable bit width")
         else:
             self.say("Select an adder, encoder, decoder, mux, or demux, then click Set Bits")
 
     def set_tool(self, tool):
-        self.tool = tool
-        self.wire_draft = None
-        if tool != "select":
-            self.arm(None)
-            self.selected_wire = None
-            self.selected_node = None
+        self.tool = tool; self.wire_draft = None; self.drag = None; self._eraser_pos = None
+        if tool != "select": self.arm(None); self._clear_selection()
         self._restore_cursor()
         hints = {
-            "select": "",
+            "select": "Select: click individual items; drag selected items to move them",
+            "select_box": "Select Box: drag to select multiple items; Shift-drag to add",
             "pan": "Pan: drag anywhere to move across the worktable (Esc exits)",
-            "delete_link": "Delete Link: click any wire to delete it (Esc exits)",
+            "omni_eraser": "Omni-Eraser: click or drag across items to erase (Esc exits)",
             "pen": "Pen: drag to draw, right-click stroke to delete (Esc exits)",
             "text": "Text Box: click canvas to add comment (Esc exits)",
         }
-        self.say(hints[tool], ok=True)
-        self._apply_theme()
+        self.say(hints[tool], ok=True); self._apply_theme()
 
     def cycle_pen_color(self):
-        self.pen_color_idx = (self.pen_color_idx + 1) % len(PEN_COLORS)
-        self._apply_theme()
+        self.pen_color_idx = (self.pen_color_idx + 1) % len(PEN_COLORS); self._apply_theme()
 
-    def toggle_snap(self):
-        self.snap_enabled = not self.snap_enabled
-        self._apply_theme()
-
-    def toggle_dark_mode(self):
-        self.dark_mode = not self.dark_mode
-        self._apply_theme()
+    def toggle_snap(self): self.snap_enabled = not self.snap_enabled; self._apply_theme()
+    def toggle_dark_mode(self): self.dark_mode = not self.dark_mode; self._apply_theme()
 
     def _snap(self, wx, wy):
         if self.snap_enabled:
@@ -1084,200 +914,676 @@ class App(tk.Tk):
         return [wx, wy]
 
     def _wire_cursor(self, wx, wy):
-        """Snap world cursor to nearby input port, or grid when snap is enabled."""
         port = self.port_at(wx, wy)
         if port and port[0] == "in":
             px, py = input_port(port[1], self.layout[port[1].id], port[2])
             return [px, py]
         return self._snap(wx, wy)
 
-    # ---- picker
+    # ---- picker ------------------------------------------------------
 
     def refresh_palette(self):
         was_open = {i: self.tk.getboolean(self.tree.item(i, "open"))
                     for i in self.tree.get_children()}
         self.tree.delete(*self.tree.get_children())
-        for category, kinds in self.library.categories().items():
-            iid = "cat:" + category
-            self.tree.insert("", "end", iid=iid, text=category,
-                             open=was_open.get(iid, True))
+        for cat, kinds in self.library.categories().items():
+            iid = "cat:" + cat
+            self.tree.insert("", "end", iid=iid, text=cat, open=was_open.get(iid, True))
             for kind in kinds:
                 self.tree.insert(iid, "end", iid=kind, text=kind)
 
     def on_pick(self, _event=None):
         picked = self.tree.selection()
         if picked and not picked[0].startswith("cat:"):
-            if self.tool != "select":
-                self.tool = "select"
-                self._apply_theme()
+            if self.tool != "select": self.set_tool("select")
             self.arm(picked[0])
 
     def arm(self, kind):
         self.placing = kind
-        if kind is None:
-            self.tree.selection_remove(self.tree.selection())
-        self._restore_cursor()
-        self.say()
+        if kind is None: self.tree.selection_remove(self.tree.selection())
+        self._restore_cursor(); self.say()
 
-    # ---- library
+    # ---- library -----------------------------------------------------
 
     def _load_library(self):
         if os.path.exists(LIBRARY_PATH):
-            try:
-                self.library.load(LIBRARY_PATH)
-            except Exception as exc:
-                self.say(f"Could not read components.json: {exc}")
+            try: self.library.load(LIBRARY_PATH)
+            except Exception as exc: self.say(f"Could not read components.json: {exc}")
         self.refresh_palette()
 
     def _save_library(self):
-        try:
-            self.library.save(LIBRARY_PATH)
-        except OSError as exc:
-            self.say(f"Could not save components.json: {exc}")
+        try: self.library.save(LIBRARY_PATH)
+        except OSError as exc: self.say(f"Could not save components.json: {exc}")
 
     def create_gate(self):
-        dialog = ComponentDialog(self, list(self.library.categories()), self.theme)
-        if not dialog.result:
-            return
-        name, category = dialog.result
-        try:
-            self.library.define(name, category, self.circuit, self.layout)
-        except ValueError as exc:
-            messagebox.showerror("Create Gate", str(exc))
-            return
-        self._save_library()
-        self.refresh_palette()
+        d = ComponentDialog(self, list(self.library.categories()), self.theme)
+        if not d.result: return
+        name, category = d.result
+        try: self.library.define(name, category, self.circuit, self.layout)
+        except ValueError as exc: messagebox.showerror("Create Gate", str(exc)); return
+        self._save_library(); self.refresh_palette()
         self.say(f"'{name.strip()}' added to the picker", ok=True)
 
     def clear_board(self):
-        """Remove every part, wire route, stroke and comment from the canvas."""
-        if not (self.circuit.nodes or self.strokes or self.comments):
-            return
-        if not messagebox.askokcancel("Clear Board",
-                                      "Remove everything from the board?"):
-            return
-        self.circuit = Circuit(self.library)
-        self.layout = {}
-        self.wire_paths = {}
-        self.strokes = []
-        self.comments = []
-        self._comment_boxes = {}
-        self.wire_draft = None
-        self.selected_wire = None
-        self.selected_node = None
-        self.arm(None)
-        self.redraw()
+        if not (self.circuit.nodes or self.strokes or self.comments): return
+        if not messagebox.askokcancel("Clear Board", "Remove everything from the board?"): return
+        self._begin_history()
+        self.circuit = Circuit(self.library); self.layout = {}; self.wire_paths = {}
+        self.strokes = []; self.comments = []; self.probes = []; self.junctions = []
+        self._comment_boxes = {}; self.wire_draft = None; self.drag = None
+        self._eraser_pos = None; self._clear_selection(); self.arm(None)
+        self._commit_history(); self.redraw()
+
+    # ---- info windows ------------------------------------------------
+
+    def show_key_list(self):
+        t = self.theme
+        w = tk.Toplevel(self); w.title("Keyboard Shortcuts"); w.transient(self)
+        w.resizable(False, False); w.configure(bg=t["panel_bg"])
+        outer = tk.Frame(w, bg=t["panel_bg"], padx=18, pady=14); outer.pack(fill="both", expand=True)
+        tk.Label(outer, text="Keyboard Shortcuts", font=("Helvetica", 14, "bold"),
+                 bg=t["panel_bg"], fg=t["text"]).pack(anchor="w", pady=(0, 10))
+        shortcuts = [
+            ("1", "AND gate"), ("2", "OR gate"), ("3", "NOT gate"), ("4", "NAND gate"),
+            ("5", "NOR gate"), ("6", "XOR gate"), ("7", "XNOR gate"), ("8", "Switch input"),
+            ("9", "Button input"), ("0", "Lamp output"), ("Shift + 0", "7-Segment display"),
+            ("Delete / Backspace", "Delete selected items or wires"), ("Ctrl + A", "Select all"),
+            ("F2", "Rename selected component"), ("Ctrl + Z / Ctrl + Y", "Undo / Redo"),
+            ("Ctrl + C / Ctrl + V", "Copy / Paste selection"),
+            ("P", "Toggle a probe on the selected wire"),
+            ("Ctrl + click wire", "Start a branch from an existing wire"),
+            ("Esc", "Cancel placement / clear selection"),
+            ("Space + drag", "Pan the worktable"), ("Mouse wheel", "Zoom in / out"),
+        ]
+        table = tk.Frame(outer, bg=t["panel_bg"]); table.pack(fill="x")
+        for i, (k, d) in enumerate(shortcuts):
+            bg = t["table_odd"] if i % 2 else t["panel_bg"]
+            tk.Label(table, text=k, width=20, anchor="w", padx=8, pady=4, bg=bg, fg=t["text"],
+                     font=("Helvetica", 9, "bold")).grid(row=i, column=0, sticky="ew")
+            tk.Label(table, text=d, anchor="w", padx=8, pady=4, bg=bg, fg=t["text"]
+                     ).grid(row=i, column=1, sticky="ew")
+        table.grid_columnconfigure(1, weight=1)
+        tk.Button(outer, text="Close", command=w.destroy, relief="flat", padx=16, pady=5,
+                  bg=t["btn_bg"], fg=t["text"], activebackground=t["btn_active"],
+                  activeforeground=t["text"]).pack(anchor="e", pady=(12, 0))
+        w.bind("<Escape>", lambda _e: w.destroy()); w.bind("<Return>", lambda _e: w.destroy())
+        w.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - w.winfo_width()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - w.winfo_height()) // 2
+        w.geometry(f"+{max(0, x)}+{max(0, y)}")
+
+    def show_templates(self):
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label="AND Gate Demonstration", command=lambda: self.load_template("and"))
+        menu.add_command(label="Half Adder", command=lambda: self.load_template("half_adder"))
+        menu.add_command(label="Full Adder", command=lambda: self.load_template("full_adder"))
+        try: menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+        finally: menu.grab_release()
+
+    def load_template(self, template):
+        if (self.circuit.nodes or self.strokes or self.comments) and not messagebox.askokcancel(
+                "Load Template", "Replace the current board with this template?"): return
+        circuit, layout = Circuit(self.library), {}
+
+        def add(kind, x, y):
+            node = circuit.add(kind); w, h = node_size(node)
+            sx = round((x - w / 2) / GRID_SIZE) * GRID_SIZE
+            sy = round((y - h / 2) / GRID_SIZE) * GRID_SIZE
+            layout[node.id] = [sx, sy]; return node
+
+        try:
+            if template == "and":
+                a, b = add("SWITCH", 100, 100), add("SWITCH", 100, 220)
+                g, o = add("AND", 300, 160), add("LAMP", 500, 160)
+                circuit.connect(a, g, 0); circuit.connect(b, g, 1); circuit.connect(g, o, 0)
+            elif template == "half_adder":
+                a, b = add("SWITCH", 100, 120), add("SWITCH", 100, 240)
+                blk = add("HALF ADDER", 330, 180)
+                s, c = add("LAMP", 590, 140), add("LAMP", 590, 260)
+                circuit.connect(a, blk, 0); circuit.connect(b, blk, 1)
+                circuit.connect(blk, s, 0, 0); circuit.connect(blk, c, 0, 1)
+            elif template == "full_adder":
+                a, b, ci = add("SWITCH", 100, 80), add("SWITCH", 100, 180), add("SWITCH", 100, 280)
+                blk = add("FULL ADDER", 350, 180)
+                s, c = add("LAMP", 650, 140), add("LAMP", 650, 260)
+                circuit.connect(a, blk, 0); circuit.connect(b, blk, 1); circuit.connect(ci, blk, 2)
+                circuit.connect(blk, s, 0, 0); circuit.connect(blk, c, 0, 1)
+        except (KeyError, ValueError, IndexError) as exc:
+            messagebox.showerror("Template", f"Could not build template:\n{exc}"); return
+
+        self._begin_history()
+        prev = self._current_snapshot(); prev_undo = list(self._undo_stack)
+        self._load(circuit, layout, None)
+        self._undo_stack = prev_undo + [prev]; self._redo_stack.clear()
+        self._saved_snapshot = None
+        self.say("Template loaded — save it as a project when ready", ok=True)
 
     def show_truth_table(self):
-        """Truth table of the board: SWITCHes are the inputs, LAMPs the outputs."""
-        try:
-            inputs, outputs, rows = self.circuit.truth_table(self.layout)
-        except ValueError as exc:
-            messagebox.showinfo("Truth Table", str(exc))
-            return
+        try: inputs, outputs, rows = self.circuit.truth_table(self.layout)
+        except ValueError as exc: messagebox.showinfo("Truth Table", str(exc)); return
         TruthTableWindow(self, inputs, outputs, rows, self.theme)
 
-    # ---- file menu
+    # ---- file / history ----------------------------------------------
 
     def new_file(self):
         if (self.circuit.nodes or self.strokes or self.comments) and not messagebox.askokcancel(
-                "New File", "Discard the current circuit?"):
-            return
+                "New File", "Discard the current circuit?"): return
         self._load(Circuit(self.library), {}, None)
 
     def open_file(self):
-        path = filedialog.askopenfilename(
-            filetypes=[("Circuit files", "*.json"), ("All files", "*.*")])
-        if not path:
-            return
+        path = filedialog.askopenfilename(filetypes=[("Circuit files", "*.json"),
+                                                      ("All files", "*.*")])
+        if not path: return
         try:
-            with open(path) as f:
-                data = json.load(f)
+            with open(path) as f: data = json.load(f)
             circuit, layout = Circuit.from_dict(data, self.library)
         except Exception as exc:
-            messagebox.showerror("Open File", f"Could not open file:\n{exc}")
-            return
-        self._save_library()
-        self.refresh_palette()
+            messagebox.showerror("Open File", f"Could not open file:\n{exc}"); return
+        self._save_library(); self.refresh_palette()
         wire_paths = {}
         for key, pts in data.get("wire_paths", {}).items():
-            dst_str, slot_str = key.split(":")
-            wire_paths[(int(dst_str), int(slot_str))] = pts
-        strokes = data.get("strokes", [])
-        comments = data.get("comments", [])
+            d, s = key.split(":"); wire_paths[(int(d), int(s))] = pts
         self._load(circuit, layout, path, wire_paths=wire_paths,
-                   strokes=strokes, comments=comments)
+                   strokes=data.get("strokes", []), comments=data.get("comments", []))
+        self.probes = [dict(x) for x in data.get("probes", [])]
+        self.junctions = [list(x) for x in data.get("junctions", [])]
+        self._saved_snapshot = self._current_snapshot(); self.redraw()
+
+    def _begin_history(self):
+        if self._history_before is None: self._history_before = self._current_snapshot()
+
+    def _commit_history(self):
+        before, self._history_before = self._history_before, None
+        if before is None: return
+        after = self._current_snapshot()
+        if before != after:
+            self._undo_stack.append(before)
+            if len(self._undo_stack) > 100: self._undo_stack.pop(0)
+            self._redo_stack.clear()
+
+    def _restore_history(self, snapshot):
+        data = json.loads(snapshot)
+        circuit, layout = Circuit.from_dict(data, self.library)
+        self.circuit, self.layout = circuit, layout
+        self.wire_paths = {}
+        for key, pts in data.get("wire_paths", {}).items():
+            d, s = key.split(":"); self.wire_paths[(int(d), int(s))] = pts
+        self.strokes = [dict(x) for x in data.get("strokes", [])]
+        self.comments = [dict(x) for x in data.get("comments", [])]
+        self.probes = [dict(x) for x in data.get("probes", [])]
+        self.junctions = [list(x) for x in data.get("junctions", [])]
+        self._next_comment_id = max((c["id"] for c in self.comments), default=0) + 1
+        self._comment_boxes = {}; self._clear_selection()
+        self.wire_draft = None; self.drag = None; self._history_before = None
+        self.redraw(); self._update_title()
+
+    def undo(self, _event=None):
+        if self._typing_in_input() or not self._undo_stack: return "break"
+        self._redo_stack.append(self._current_snapshot())
+        self._restore_history(self._undo_stack.pop()); self.say("Undo", ok=True); return "break"
+
+    def redo(self, _event=None):
+        if self._typing_in_input() or not self._redo_stack: return "break"
+        self._undo_stack.append(self._current_snapshot())
+        self._restore_history(self._redo_stack.pop()); self.say("Redo", ok=True); return "break"
+
+    # ---- clipboard ---------------------------------------------------
+
+    def copy_selection(self, _event=None):
+        if self._typing_in_input(): return
+        ids = set(self.selected_nodes)
+        for dst_id, slot in self.selected_wires:
+            dst = self.circuit.nodes.get(dst_id)
+            if dst and 0 <= slot < len(dst.inputs) and dst.inputs[slot]:
+                ids.add(dst_id); ids.add(dst.inputs[slot].id)
+        if not ids and not self.selected_comments and not self.selected_strokes:
+            self.say("Select components or annotations to copy"); return "break"
+        data = self.circuit.to_dict(self.layout, include_library=True)
+        copied_nodes = [dict(n) for n in data["nodes"] if n["id"] in ids]
+        for e in copied_nodes:
+            e["inputs"] = [r if r and r[0] in ids else None for r in e["inputs"]]
+        node_ids = {n["id"] for n in copied_nodes}
+        self._clipboard = {
+            "nodes": copied_nodes, "components": data.get("components", {}),
+            "wire_paths": {f"{d}:{s}": pts for (d, s), pts in self.wire_paths.items()
+                           if d in node_ids and self.circuit.nodes[d].inputs[s]
+                           and self.circuit.nodes[d].inputs[s].id in node_ids},
+            "comments": [dict(c) for c in self.comments if c["id"] in self.selected_comments],
+            "strokes": [dict(st) for st in self.strokes if id(st) in self.selected_strokes],
+            "probes": [dict(p) for p in self.probes if p["dst_id"] in node_ids
+                       and self.circuit.nodes[p["dst_id"]].inputs[p["slot"]]
+                       and self.circuit.nodes[p["dst_id"]].inputs[p["slot"]].id in node_ids],
+        }
+        self.say(f"Copied {len(copied_nodes) + len(self._clipboard['comments']) + len(self._clipboard['strokes'])} item(s)",
+                 ok=True)
+        return "break"
+
+    def paste_selection(self, _event=None):
+        if self._typing_in_input() or not self._clipboard: return "break"
+        self._begin_history(); clip = self._clipboard; offset = 40; id_map = {}; new_nodes = []
+        for e in clip["nodes"]:
+            node = self.circuit.add(e["kind"])
+            if "bits" in e and isinstance(node, ParametricGate): self.circuit.set_bits(node, e["bits"])
+            if isinstance(node, Switch): node.state = bool(e.get("state", False))
+            id_map[e["id"]] = node.id
+            self.layout[node.id] = [e["x"] + offset, e["y"] + offset]; new_nodes.append(node)
+        for e in clip["nodes"]:
+            dst = self.circuit.nodes[id_map[e["id"]]]
+            for slot, ref in enumerate(e["inputs"]):
+                if ref and ref[0] in id_map:
+                    self.circuit.connect(self.circuit.nodes[id_map[ref[0]]], dst, slot, ref[1])
+        for key, pts in clip.get("wire_paths", {}).items():
+            od, os_ = map(int, key.split(":"))
+            if od in id_map:
+                self.wire_paths[(id_map[od], os_)] = [[x + offset, y + offset] for x, y in pts]
+        for p in clip.get("probes", []):
+            if p["dst_id"] in id_map:
+                self.probes.append({"dst_id": id_map[p["dst_id"]], "slot": p["slot"]})
+        self._clear_selection(); self.selected_nodes.update(n.id for n in new_nodes)
+        for c in clip.get("comments", []):
+            item = dict(c, id=self._next_comment_id, x=c["x"] + offset, y=c["y"] + offset)
+            self._next_comment_id += 1; self.comments.append(item)
+            self.selected_comments.add(item["id"])
+        for st in clip.get("strokes", []):
+            item = dict(st, points=[[x + offset, y + offset] for x, y in st["points"]])
+            self.strokes.append(item); self.selected_strokes.add(id(item))
+        self._commit_history(); self.redraw(); self.say("Pasted selection", ok=True); return "break"
+
+    # ---- probes ------------------------------------------------------
+
+    def _probe_wire(self, key):
+        self.selected_wires.clear(); self.selected_wires.add(key)
+        return self.toggle_signal_probe()
+
+    def toggle_signal_probe(self, _event=None):
+        if self._typing_in_input(): return
+        if len(self.selected_wires) != 1:
+            self.say("Select one wire, then press P to add or remove its probe"); return "break"
+        key = next(iter(self.selected_wires)); self._begin_history()
+        existing = next((p for p in self.probes if (p["dst_id"], p["slot"]) == key), None)
+        if existing: self.probes.remove(existing); self.say("Signal probe removed", ok=True)
+        else: self.probes.append({"dst_id": key[0], "slot": key[1]})
+        self._commit_history(); self.redraw(); return "break"
+
+    # ---- persistence -------------------------------------------------
+
+    def _document_data(self):
+        data = self.circuit.to_dict(self.layout, include_library=True)
+        if self.wire_paths:
+            data["wire_paths"] = {f"{d}:{s}": pts for (d, s), pts in self.wire_paths.items() if pts}
+        if self.strokes:    data["strokes"] = self.strokes
+        if self.comments:   data["comments"] = self.comments
+        if self.probes:     data["probes"] = self.probes
+        if self.junctions:  data["junctions"] = self.junctions
+        return data
+
+    def _current_snapshot(self):
+        return json.dumps(self._document_data(), sort_keys=True, separators=(",", ":"))
+
+    def is_unsaved(self):
+        return self._saved_snapshot is None or self._current_snapshot() != self._saved_snapshot
 
     def save_file(self):
         path = self.path or filedialog.asksaveasfilename(
             defaultextension=".json", filetypes=[("Circuit files", "*.json")])
-        if not path:
-            return
-        data = self.circuit.to_dict(self.layout, include_library=True)
-        if self.wire_paths:
-            data["wire_paths"] = {
-                f"{dst_id}:{slot}": pts
-                for (dst_id, slot), pts in self.wire_paths.items() if pts
-            }
-        if self.strokes:
-            data["strokes"] = self.strokes
-        if self.comments:
-            data["comments"] = self.comments
-        with open(path, "w") as f:
-            json.dump(data, f, indent=2)
-        self.path = path
-        self._update_title()
-        self.say("")
+        if not path: return False
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(self._document_data(), f, indent=2)
+        except OSError as exc:
+            messagebox.showerror("Save File", f"Could not save file:\n{exc}"); return False
+        self.path = path; self._saved_snapshot = self._current_snapshot()
+        self._update_title(); self.say(""); return True
+
+    def on_close(self):
+        if self.is_unsaved():
+            choice = messagebox.askyesnocancel("Unsaved Project",
+                                               "This project has unsaved changes.\n\nSave before closing?")
+            if choice is None: return
+            if choice and not self.save_file(): return
+        self.destroy()
 
     def _load(self, circuit, layout, path, wire_paths=None, strokes=None, comments=None):
         self.circuit, self.layout, self.path = circuit, layout, path
         self.wire_paths = dict(wire_paths or {})
         self.strokes = [dict(s) for s in (strokes or [])]
         self.comments = [dict(c) for c in (comments or [])]
+        self.probes = []; self.junctions = []
         self._next_comment_id = max((c["id"] for c in self.comments), default=0) + 1
-        self._comment_boxes = {}
-        self.wire_draft = None
-        self.selected_wire = None
-        self.selected_node = None
-        self.reset_view()
-        self.arm(None)
-        self._update_title()
+        self._comment_boxes = {}; self.wire_draft = None; self.drag = None
+        self._eraser_pos = None; self._clear_selection(); self.reset_view(); self.arm(None)
+        self._update_title(); self._saved_snapshot = self._current_snapshot()
+        self._undo_stack.clear(); self._redo_stack.clear(); self._history_before = None
         self.redraw()
 
-    # ---- hit testing (world coordinates)
+    # ---- hit testing -------------------------------------------------
 
     def node_at(self, wx, wy):
         for node in reversed(list(self.circuit.nodes.values())):
-            nx, ny = self.layout[node.id]
-            x0, y0, x1, y1 = node_box(node)
-            if nx + x0 <= wx <= nx + x1 and ny + y0 <= wy <= ny + y1:
-                return node
+            nx, ny = self.layout[node.id]; x0, y0, x1, y1 = node_box(node)
+            if nx + x0 <= wx <= nx + x1 and ny + y0 <= wy <= ny + y1: return node
         return None
 
     def node_label_at(self, wx, wy):
         for node in reversed(list(self.circuit.nodes.values())):
-            nx, ny = self.layout[node.id]
-            w, _ = node_size(node)
-            ly = ny + label_y(node)
-            cx = nx + w / 2
-            if cx - 42 <= wx <= cx + 42 and ly - 10 <= wy <= ly + 10:
-                return node
+            nx, ny = self.layout[node.id]; w, _ = node_size(node)
+            ly = ny + label_y(node); cx = nx + w / 2
+            if cx - 42 <= wx <= cx + 42 and ly - 10 <= wy <= ly + 10: return node
         return None
 
     def port_at(self, wx, wy):
-        """('out', node, pin) or ('in', node, slot) near world (wx, wy), else None."""
         hit = PORT_HIT / min(self.zoom, 1.5)
         for node in reversed(list(self.circuit.nodes.values())):
             pos = self.layout[node.id]
             for pin in range(node.n_outputs):
                 px, py = output_port(node, pos, pin)
-                if abs(px - wx) <= hit and abs(py - wy) <= hit:
-                    return ("out", node, pin)
+                if abs(px - wx) <= hit and abs(py - wy) <= hit: return ("out", node, pin)
             for slot in range(len(node.inputs)):
                 px, py = input_port(node, pos, slot)
-                if abs(px - wx) <= hit and abs(py - wy) <= hit:
-                    return ("in", node, slot)
+                if abs(px - wx) <= hit and abs(py - wy) <= hit: return ("in", node, slot)
         return None
+
+    def wire_at(self, wx, wy, tol=8):
+        wtol = tol / self.zoom
+        for dst in reversed(list(self.circuit.nodes.values())):
+            for slot, src in enumerate(dst.inputs):
+                if not src: continue
+                pts = self._wire_points(dst, slot)
+                for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                    if _point_to_segment_dist(wx, wy, ax, ay, bx, by) <= wtol:
+                        return (dst, slot)
+        return None
+
+    def comment_at(self, wx, wy):
+        for c in reversed(self.comments):
+            box = self._comment_boxes.get(c["id"])
+            if box and box[0] <= wx <= box[2] and box[1] <= wy <= box[3]: return c
+        return None
+
+    def stroke_at(self, wx, wy, tol=8):
+        wtol = tol / self.zoom
+        for idx in range(len(self.strokes) - 1, -1, -1):
+            pts = self.strokes[idx]["points"]
+            if len(pts) == 1:
+                if math.hypot(wx - pts[0][0], wy - pts[0][1]) <= wtol: return idx
+                continue
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                if _point_to_segment_dist(wx, wy, ax, ay, bx, by) <= wtol: return idx
+        return None
+
+    # ---- selection & eraser helpers ----------------------------------
+
+    def _node_rect(self, node):
+        nx, ny = self.layout[node.id]; x0, y0, x1, y1 = node_box(node)
+        return (nx + x0, ny + y0, nx + x1, ny + y1)
+
+    def _items_in_box(self, x0, y0, x1, y1):
+        rect = (x0, y0, x1, y1)
+        nodes = {n.id for n in self.circuit.nodes.values()
+                 if _rects_intersect(self._node_rect(n), rect)}
+        wires = set()
+        for dst in self.circuit.nodes.values():
+            for slot, src in enumerate(dst.inputs):
+                if src and _polyline_intersects_rect(self._wire_points(dst, slot), rect):
+                    wires.add((dst.id, slot))
+        comments = {c["id"] for c in self.comments
+                    if (box := self._comment_boxes.get(c["id"])) and _rects_intersect(box, rect)}
+        strokes = {id(s) for s in self.strokes
+                   if _polyline_intersects_rect(s["points"], rect)}
+        return nodes, wires, comments, strokes
+
+    def _announce_selection(self):
+        parts = []
+        for label, n in (("part", len(self.selected_nodes)), ("link", len(self.selected_wires)),
+                         ("comment", len(self.selected_comments)), ("stroke", len(self.selected_strokes))):
+            if n: parts.append(f"{n} {label}{'s' if n != 1 else ''}")
+        if parts: self.say(f"Selected {', '.join(parts)} — drag to move or press Delete", ok=True)
+        else: self.say("")
+
+    def _start_select_box(self, wx, wy, additive):
+        if not additive: self._clear_selection()
+        self.drag = {"mode": "select_box", "start": (wx, wy), "end": (wx, wy),
+                     "press_pos": (wx, wy), "moved": False, "additive": additive,
+                     "base_nodes": set(self.selected_nodes),
+                     "base_wires": set(self.selected_wires),
+                     "base_comments": set(self.selected_comments),
+                     "base_strokes": set(self.selected_strokes)}
+
+    def _start_move_group(self, wx, wy, anchor_pos, anchor_node=None):
+        init_nodes = {nid: list(self.layout[nid]) for nid in self.selected_nodes if nid in self.layout}
+        init_comments = {c["id"]: (c["x"], c["y"]) for c in self.comments
+                         if c["id"] in self.selected_comments}
+        init_strokes = {id(s): [list(p) for p in s["points"]] for s in self.strokes
+                        if id(s) in self.selected_strokes}
+        init_wire_paths = {}
+        for (dst_id, slot), pts in self.wire_paths.items():
+            if dst_id in self.selected_nodes and pts:
+                dst = self.circuit.nodes.get(dst_id)
+                if dst and 0 <= slot < len(dst.inputs):
+                    src = dst.inputs[slot]
+                    if src and src.id in self.selected_nodes:
+                        init_wire_paths[(dst_id, slot)] = [list(p) for p in pts]
+        self.drag = {"mode": "move_group", "moved": False, "press_pos": (wx, wy),
+                     "dx": wx - anchor_pos[0], "dy": wy - anchor_pos[1],
+                     "anchor_pos": tuple(anchor_pos), "anchor_node": anchor_node,
+                     "init_nodes": init_nodes, "init_comments": init_comments,
+                     "init_strokes": init_strokes, "init_wire_paths": init_wire_paths}
+
+    def _apply_group_move(self, d, wx, wy):
+        if d["init_nodes"] or d["init_comments"]:
+            tx, ty = self._snap(wx - d["dx"], wy - d["dy"])
+        else:
+            tx, ty = wx - d["dx"], wy - d["dy"]
+        mdx = tx - d["anchor_pos"][0]; mdy = ty - d["anchor_pos"][1]
+        for nid, (ix, iy) in d["init_nodes"].items():
+            self.layout[nid] = [ix + mdx, iy + mdy]
+        for c in self.comments:
+            if c["id"] in d["init_comments"]:
+                ix, iy = d["init_comments"][c["id"]]; c["x"], c["y"] = ix + mdx, iy + mdy
+        for s in self.strokes:
+            if id(s) in d["init_strokes"]:
+                s["points"] = [[px + mdx, py + mdy] for px, py in d["init_strokes"][id(s)]]
+        for key, pts in d["init_wire_paths"].items():
+            self.wire_paths[key] = [[px + mdx, py + mdy] for px, py in pts]
+
+    def _remove_node_no_redraw(self, node):
+        self.circuit.remove(node); self.layout.pop(node.id, None)
+        self.probes = [p for p in self.probes if p["dst_id"] != node.id]
+        for key in [k for k in self.wire_paths if k[0] == node.id]:
+            del self.wire_paths[key]
+        for dst in self.circuit.nodes.values():
+            for slot, src in enumerate(dst.inputs):
+                if src is None: self.wire_paths.pop((dst.id, slot), None)
+        self.selected_nodes.discard(node.id)
+        for key in [k for k in self.selected_wires if k[0] == node.id]:
+            self.selected_wires.discard(key)
+
+    def _delete_selection(self):
+        if not self._has_selection(): return
+        own = self._history_before is None; self._begin_history()
+        nodes_to_del = [self.circuit.nodes[nid] for nid in list(self.selected_nodes)
+                        if nid in self.circuit.nodes]
+        wires_to_del = list(self.selected_wires)
+        comment_ids = set(self.selected_comments); stroke_ids = set(self.selected_strokes)
+        for dst_id, slot in wires_to_del:
+            dst = self.circuit.nodes.get(dst_id)
+            if dst and 0 <= slot < len(dst.inputs) and dst.inputs[slot]:
+                self.circuit.disconnect(dst, slot)
+            self.wire_paths.pop((dst_id, slot), None)
+        for node in nodes_to_del: self._remove_node_no_redraw(node)
+        if comment_ids: self.comments = [c for c in self.comments if c["id"] not in comment_ids]
+        if stroke_ids: self.strokes = [s for s in self.strokes if id(s) not in stroke_ids]
+        self._clear_selection(); self.say("Selection deleted", ok=True)
+        if own: self._commit_history()
+        self.redraw()
+
+    def _eraser_target(self, wx, wy):
+        idx = self.stroke_at(wx, wy, tol=ERASER_RADIUS)
+        if idx is not None: return ("stroke", idx)
+        c = self.comment_at(wx, wy)
+        if c: return ("comment", c)
+        node = self.node_at(wx, wy)
+        if node: return ("node", node)
+        hit = self.wire_at(wx, wy, tol=ERASER_RADIUS)
+        if hit: return ("wire", (hit[0].id, hit[1]))
+        port = self.port_at(wx, wy)
+        if port and port[0] == "in" and port[1].inputs[port[2]]:
+            return ("wire", (port[1].id, port[2]))
+        return None
+
+    def _erase_at_point(self, wx, wy):
+        target = self._eraser_target(wx, wy)
+        if not target: return 0
+        kind, obj = target
+        if kind == "stroke":
+            s = self.strokes.pop(obj); self.selected_strokes.discard(id(s))
+        elif kind == "comment":
+            self.comments.remove(obj); self.selected_comments.discard(obj["id"])
+        elif kind == "node":
+            self._remove_node_no_redraw(obj)
+        elif kind == "wire":
+            self._delete_wire(obj[0], obj[1], redraw=False)
+        return 1
+
+    def _erase_along_segment(self, a, b):
+        wtol = ERASER_RADIUS / self.zoom; erased = 0
+        kept = []
+        for s in self.strokes:
+            pts = s["points"]
+            hit = (_point_to_segment_dist(pts[0][0], pts[0][1], a[0], a[1], b[0], b[1]) <= wtol
+                   if len(pts) == 1
+                   else any(_segments_within(a, b, p0, p1, wtol) for p0, p1 in zip(pts, pts[1:])))
+            if hit: self.selected_strokes.discard(id(s)); erased += 1
+            else: kept.append(s)
+        self.strokes = kept
+        kept_comments = []
+        for c in self.comments:
+            box = self._comment_boxes.get(c["id"])
+            if box and _segment_intersects_rect(a[0], a[1], b[0], b[1], *box):
+                self.selected_comments.discard(c["id"]); erased += 1
+            else: kept_comments.append(c)
+        self.comments = kept_comments
+        for node in list(self.circuit.nodes.values()):
+            if _segment_intersects_rect(a[0], a[1], b[0], b[1], *self._node_rect(node)):
+                self._remove_node_no_redraw(node); erased += 1
+        for dst in list(self.circuit.nodes.values()):
+            for slot, src in enumerate(dst.inputs):
+                if not src: continue
+                pts = self._wire_points(dst, slot)
+                if any(_segments_within(a, b, p0, p1, wtol) for p0, p1 in zip(pts, pts[1:])):
+                    self.circuit.disconnect(dst, slot)
+                    self.wire_paths.pop((dst.id, slot), None)
+                    self.probes = [p for p in self.probes
+                                   if (p["dst_id"], p["slot"]) != (dst.id, slot)]
+                    self.selected_wires.discard((dst.id, slot)); erased += 1
+        return erased
+
+    # ---- rename / set_bits / comments --------------------------------
+
+    def rename(self, node):
+        new = simpledialog.askstring("Rename", "New name:", initialvalue=node.name, parent=self)
+        if not new: return
+        try: self._begin_history(); self.circuit.rename(node, new); self._commit_history()
+        except ValueError as exc: self.say(str(exc))
+        self.redraw()
+
+    def set_bits(self, node):
+        d = BitsDialog(self, node, self.theme)
+        if d.result is None: return
+        self._begin_history()
+        try: self.circuit.set_bits(node, d.result)
+        except ValueError as exc: messagebox.showerror("Set Bits", str(exc))
+        self._commit_history(); self.redraw()
+
+    def _add_comment(self, wx, wy):
+        d = CommentDialog(self, self.theme, "New Comment", "")
+        if not d.result: return
+        self._begin_history()
+        self.comments.append({"id": self._next_comment_id, "x": wx, "y": wy, "text": d.result})
+        self._next_comment_id += 1
+        self._commit_history(); self.redraw()
+
+    def _edit_comment(self, comment):
+        d = CommentDialog(self, self.theme, "Edit Comment", comment["text"])
+        if d.result is None: return
+        self._begin_history(); comment["text"] = d.result
+        self._commit_history(); self.redraw()
+
+    def _delete_stroke(self, stroke):
+        self._begin_history()
+        if stroke in self.strokes:
+            self.strokes.remove(stroke); self.selected_strokes.discard(id(stroke))
+        self._commit_history(); self.redraw()
+
+    def _clear_strokes(self):
+        self._begin_history(); self.strokes.clear(); self.selected_strokes.clear()
+        self._commit_history(); self.redraw()
+
+    # ---- routing -----------------------------------------------------
+
+    def _waypoints_on_frame(self, wps):
+        """Drop waypoints that sit on/inside any node body (they hug the frame)."""
+        rects = [self._node_rect(n) for n in self.circuit.nodes.values()
+                 if n.id in self.layout]
+        clean = []
+        for wp in wps:
+            x, y = wp
+            if any(x0 - 0.5 <= x <= x1 + 0.5 and y0 - 0.5 <= y <= y1 + 0.5
+                   for x0, y0, x1, y1 in rects):
+                continue
+            clean.append([x, y])
+        return clean
+
+    def _fallback_route(self, s, t, obstacles):
+        """Pick the least-colliding orthogonal route when A* can't find one."""
+        mx = round(((s[0] + t[0]) / 2) / GRID_SIZE) * GRID_SIZE
+        my = round(((s[1] + t[1]) / 2) / GRID_SIZE) * GRID_SIZE
+        cands = [
+            [s, [t[0], s[1]], t],
+            [s, [s[0], t[1]], t],
+            [s, [mx, s[1]], [mx, t[1]], t],
+            [s, [s[0], my], [t[0], my], t],
+        ]
+        best, best_score = None, None
+        for c in cands:
+            c = _simplify_orth(c)
+            score = 0
+            for (ax, ay), (bx, by) in zip(c, c[1:]):
+                for (x0, y0, x1, y1) in obstacles:
+                    if _segment_intersects_rect(ax, ay, bx, by, x0, y0, x1, y1):
+                        score += 1000
+            score += max(0, len(c) - 2)
+            if best_score is None or score < best_score:
+                best_score, best = score, c
+        return best or [s, t]
+
+    def _auto_route(self, a, b):
+        """Route output port `a` to input port `b` with one-cell clearance."""
+        obstacles = []
+        for node in self.circuit.nodes.values():
+            if node.id not in self.layout:
+                continue
+            obstacles.append(self._node_rect(node))
+
+        # Leave/enter each port perpendicular to the part, one grid cell out.
+        a_stub = [a[0] + GRID_SIZE, a[1]]
+        b_stub = [b[0] - GRID_SIZE, b[1]]
+
+        ob_key = tuple(sorted(tuple(round(v, 2) for v in r) for r in obstacles))
+        key = (tuple(round(v, 2) for v in a), tuple(round(v, 2) for v in b), ob_key)
+        cached = self._route_cache.get(key)
+        if cached is not None:
+            return [list(pt) for pt in cached]
+
+        routed = _astar_orth_route(a_stub, b_stub, obstacles)
+        if not routed:
+            routed = self._fallback_route(a_stub, b_stub, obstacles)
+        full = _simplify_orth([list(a)] + [list(p) for p in routed] + [list(b)])
+
+        if len(self._route_cache) >= 2048:
+            self._route_cache.clear()
+        self._route_cache[key] = tuple(tuple(pt) for pt in full)
+        return full
 
     def _wire_points(self, dst, slot):
         src = dst.inputs[slot]
@@ -1286,695 +1592,554 @@ class App(tk.Tk):
         pin = dst.input_pins[slot]
         a = output_port(src, self.layout[src.id], pin)
         b = input_port(dst, self.layout[dst.id], slot)
-        return _orth_polyline(a, self.wire_paths.get((dst.id, slot)), b,
-                              snap=self.snap_enabled)
+        waypoints = self.wire_paths.get((dst.id, slot))
+        if waypoints:
+            clean = self._waypoints_on_frame(waypoints)
+            if not clean:
+                return self._auto_route(a, b)
+            a_stub = [a[0] + GRID_SIZE, a[1]]
+            b_stub = [b[0] - GRID_SIZE, b[1]]
+            poly = _orth_polyline(a_stub, clean, b_stub, snap=self.snap_enabled)
+            return _simplify_orth([list(a)] + poly + [list(b)])
+        return self._auto_route(a, b)
 
-    def wire_at(self, wx, wy, tol=8):
-        """Return (dst_node, slot) for a wire within `tol` screen px, or None."""
-        wtol = tol / self.zoom
-        for dst in reversed(list(self.circuit.nodes.values())):
-            for slot, src in enumerate(dst.inputs):
-                if not src:
-                    continue
-                pts = self._wire_points(dst, slot)
-                for (ax, ay), (bx, by) in zip(pts, pts[1:]):
-                    if _point_to_segment_dist(wx, wy, ax, ay, bx, by) <= wtol:
-                        return (dst, slot)
-        return None
-
-    def comment_at(self, wx, wy):
-        for comment in reversed(self.comments):
-            box = self._comment_boxes.get(comment["id"])
-            if box and box[0] <= wx <= box[2] and box[1] <= wy <= box[3]:
-                return comment
-        return None
-
-    def stroke_at(self, wx, wy, tol=8):
-        """Return index of topmost pen stroke within `tol` screen px, or None."""
-        wtol = tol / self.zoom
-        for idx in range(len(self.strokes) - 1, -1, -1):
-            pts = self.strokes[idx]["points"]
-            if len(pts) == 1:
-                if math.hypot(wx - pts[0][0], wy - pts[0][1]) <= wtol:
-                    return idx
-                continue
-            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
-                if _point_to_segment_dist(wx, wy, ax, ay, bx, by) <= wtol:
-                    return idx
-        return None
-
-    # ---- wire operations
-
-    def _finish_wire(self, src, pin, dst, slot, full_path):
+    def _finish_wire(self, src, pin, dst, slot, full_path, branch=None):
         try:
             self.circuit.connect(src, dst, slot, pin)
         except ValueError as exc:
             self.say(str(exc))
             return
+        if len(full_path) <= 2:
+            pin = dst.input_pins[slot]
+            s0 = output_port(src, self.layout[src.id], pin)
+            s1 = input_port(dst, self.layout[dst.id], slot)
+            full_path = self._auto_route(s0, s1)
+        else:
+            interior = self._waypoints_on_frame(full_path[1:-1])
+            if interior:
+                a, b = full_path[0], full_path[-1]
+                a_stub = [a[0] + GRID_SIZE, a[1]]
+                b_stub = [b[0] - GRID_SIZE, b[1]]
+                poly = _orth_polyline(a_stub, interior, b_stub, snap=self.snap_enabled)
+                full_path = _simplify_orth([list(a)] + poly + [list(b)])
+            else:
+                pin = dst.input_pins[slot]
+                s0 = output_port(src, self.layout[src.id], pin)
+                s1 = input_port(dst, self.layout[dst.id], slot)
+                full_path = self._auto_route(s0, s1)
         simplified = _simplify_orth(full_path)
         self.wire_paths[(dst.id, slot)] = simplified[1:-1] if len(simplified) > 2 else []
-        self.selected_wire = None
+        if branch is not None and branch not in self.junctions:
+            self.junctions.append(list(branch))
+        self._clear_selection()
 
-    def _delete_wire(self, dst_id, slot):
+    def _delete_wire(self, dst_id, slot, redraw=True):
+        own = self._history_before is None; self._begin_history()
         dst = self.circuit.nodes.get(dst_id)
-        if dst and 0 <= slot < len(dst.inputs):
-            self.circuit.disconnect(dst, slot)
+        if dst and 0 <= slot < len(dst.inputs): self.circuit.disconnect(dst, slot)
         self.wire_paths.pop((dst_id, slot), None)
-        if self.selected_wire == (dst_id, slot):
-            self.selected_wire = None
-        self.say("Link deleted", ok=True)
-        self.redraw()
+        self.probes = [p for p in self.probes if (p["dst_id"], p["slot"]) != (dst_id, slot)]
+        self.selected_wires.discard((dst_id, slot))
+        if own: self._commit_history()
+        if redraw: self.say("Link deleted", ok=True); self.redraw()
 
-    # ---- mouse
+    # ---- mouse press / motion / release ------------------------------
 
     def on_hover(self, e):
-        if not self.wire_draft:
-            return
+        if self.tool == "omni_eraser" and not self.drag and not self._pan_drag:
+            self._eraser_pos = self.s2w(e.x, e.y); self.redraw(); return
+        if not self.wire_draft: return
         wx, wy = self.s2w(e.x, e.y)
-        self.wire_draft["pos"] = self._wire_cursor(wx, wy)
-        self.redraw()
+        self.wire_draft["pos"] = self._wire_cursor(wx, wy); self.redraw()
 
     def on_press(self, e):
-        if self.tool == "pan" or self._space_down:
-            self.on_pan_press(e)
-            return
-
-        wx, wy = self.s2w(e.x, e.y)
+        if self.tool == "pan" or self._space_down: self.on_pan_press(e); return
+        self._begin_history()
+        wx, wy = self.s2w(e.x, e.y); shift = bool(e.state & 0x0001)
 
         if self.tool == "pen":
             _, color = PEN_COLORS[self.pen_color_idx]
-            self.drag = {"mode": "pen", "points": [[wx, wy]], "color": color}
-            return
+            self.drag = {"mode": "pen", "points": [[wx, wy]], "color": color}; return
+        if self.tool == "text": self._add_comment(wx, wy); return
+        if self.tool == "omni_eraser":
+            self.drag = {"mode": "eraser", "last": (wx, wy)}
+            self._erase_at_point(wx, wy); self.redraw(); return
 
-        if self.tool == "text":
-            self._add_comment(wx, wy)
-            return
-
-        if self.tool == "delete_link":
-            hit = self.wire_at(wx, wy)
-            if hit:
-                self._delete_wire(hit[0].id, hit[1])
-                return
-            port = self.port_at(wx, wy)
-            if port and port[0] == "in" and port[1].inputs[port[2]]:
-                self._delete_wire(port[1].id, port[2])
-            return
+        # --- select tool ---
+        if self.placing:
+            self._place_at(wx, wy); return
 
         if self.wire_draft:
             port = self.port_at(wx, wy)
             if port and port[0] == "in":
-                _, dst, slot = port
-                end = list(input_port(dst, self.layout[dst.id], slot))
-                full_path = _append_grid_step(self.wire_draft["path"], end)
-                self._finish_wire(self.wire_draft["src"], self.wire_draft["pin"],
-                                  dst, slot, full_path)
-                self.wire_draft = None
-                self.say("")
-                self.redraw()
-                return
-            pt = self._wire_cursor(wx, wy)
-            self.wire_draft["path"] = _append_grid_step(self.wire_draft["path"], pt)
-            self.wire_draft["pos"] = pt
-            self.redraw()
-            return
+                src, pin = self.wire_draft["src"], self.wire_draft["pin"]
+                cursor = self._wire_cursor(wx, wy)
+                full = list(self.wire_draft["points"]) + [cursor]
+                self._finish_wire(src, pin, port[1], port[2], full,
+                                  branch=self.wire_draft.get("branch"))
+                self.wire_draft = None; self._commit_history(); self.redraw(); return
+            self.wire_draft["points"].append(self._wire_cursor(wx, wy))
+            self.redraw(); return
 
-        self.say()
         port = self.port_at(wx, wy)
-        node = None if port else self.node_at(wx, wy)
-        comment = None if (port or node) else self.comment_at(wx, wy)
-
-        if self.placing and not port and not node and not comment:
-            self._place(self.placing, wx, wy)
-            self.arm(None)
-            return
-
-        self.selected_wire = None
-        self.selected_node = None
-
         if port and port[0] == "out":
-            start = list(output_port(port[1], self.layout[port[1].id], port[2]))
-            self.drag = {"mode": "wire", "src": port[1], "pin": port[2],
-                         "path": [start], "press_pos": (wx, wy),
-                         "pos": start, "moved": False}
-        elif port:                                   # input dot
-            _, dst, slot = port
-            src = dst.inputs[slot]
-            if src:                                  # pick the wire back up
-                pin = dst.input_pins[slot]
-                self.circuit.disconnect(dst, slot)
-                self.wire_paths.pop((dst.id, slot), None)
-                start = list(output_port(src, self.layout[src.id], pin))
-                self.drag = {"mode": "wire", "src": src, "pin": pin,
-                             "path": [start], "press_pos": (wx, wy),
-                             "pos": start, "moved": False}
-        elif node:
-            self.selected_node = node
-            if isinstance(node, MomentarySwitch):
-                node.state = True
-            nx, ny = self.layout[node.id]
-            self.drag = {"mode": "move", "node": node, "moved": False,
-                         "press_pos": (wx, wy), "dx": wx - nx, "dy": wy - ny}
-        elif comment:
-            self.drag = {"mode": "move_comment", "comment": comment,
-                         "dx": wx - comment["x"], "dy": wy - comment["y"]}
-        else:
-            hit = self.wire_at(wx, wy)
-            if hit:
-                self.selected_wire = (hit[0].id, hit[1])
-                self.say("Link selected — click 'Delete Link' or press Delete", ok=True)
-        self.redraw()
+            self.wire_draft = {"src": port[1], "pin": port[2],
+                               "points": [output_port(port[1], self.layout[port[1].id], port[2])],
+                               "pos": None, "press": (wx, wy)}
+            self.redraw(); return
+        if port and port[0] == "in" and port[1].inputs[port[2]]:
+            dst, slot = port[1], port[2]
+            src, pin = dst.inputs[slot], dst.input_pins[slot]
+            self.circuit.disconnect(dst, slot)
+            self.wire_paths.pop((dst.id, slot), None)
+            self.probes = [p for p in self.probes if (p["dst_id"], p["slot"]) != (dst.id, slot)]
+            self.wire_draft = {"src": src, "pin": pin,
+                               "points": [output_port(src, self.layout[src.id], pin)],
+                               "pos": None, "press": (wx, wy)}
+            self.redraw(); return
 
-    def on_motion(self, e):
-        if self._pan_drag:
-            self.on_pan_motion(e)
-            return
-
-        d = self.drag
-        if not d:
-            return
-        wx, wy = self.s2w(e.x, e.y)
-
-        if d["mode"] == "pen":
-            pts = d["points"]
-            lx, ly = pts[-1]
-            if math.hypot(wx - lx, wy - ly) >= 2 / self.zoom:
-                pts.append([wx, wy])
-                sx0, sy0 = self.w2s(lx, ly)
-                sx1, sy1 = self.w2s(wx, wy)
-                ink = d["color"] or self.theme["ink"]
-                self.canvas.create_line(sx0, sy0, sx1, sy1, width=self._lw(2),
-                                        fill=ink, capstyle="round", joinstyle="round")
-            return
-        if d["mode"] == "move":
-            px0, py0 = d["press_pos"]
-            if not d["moved"] and math.hypot(wx - px0, wy - py0) <= 5 / self.zoom:
-                return
-            d["moved"] = True
-            if isinstance(d["node"], MomentarySwitch):
-                d["node"].state = False
-            self.layout[d["node"].id] = self._snap(wx - d["dx"], wy - d["dy"])
-        elif d["mode"] == "move_comment":
-            nx, ny = self._snap(wx - d["dx"], wy - d["dy"])
-            d["comment"]["x"], d["comment"]["y"] = nx, ny
-        elif d["mode"] == "wire":
-            if math.hypot(wx - d["press_pos"][0], wy - d["press_pos"][1]) > 6 / self.zoom:
-                d["moved"] = True
-            pt = self._wire_cursor(wx, wy)
-            d["path"] = _append_grid_step(d["path"], pt)
-            d["pos"] = pt
-        self.redraw()
-
-    def on_release(self, e):
-        if self._pan_drag:
-            self.on_pan_release(e)
-            return
-
-        d, self.drag = self.drag, None
-        if not d:
-            return
-        wx, wy = self.s2w(e.x, e.y)
-
-        if d["mode"] == "pen":
-            pts = d["points"]
-            if len(pts) == 1:
-                pts.append([pts[0][0] + 0.5, pts[0][1] + 0.5])
-            self.strokes.append({"points": pts, "color": d["color"]})
-            self.redraw()
-            return
-        if d["mode"] == "wire":
-            if d["moved"]:
-                port = self.port_at(wx, wy)
-                if port and port[0] == "in":
-                    _, dst, slot = port
-                    end = list(input_port(dst, self.layout[dst.id], slot))
-                    full_path = _append_grid_step(d["path"], end)
-                    self._finish_wire(d["src"], d["pin"], dst, slot, full_path)
-            else:
-                self.wire_draft = d
-                self.say("Drawing link: click grid corners to route, click input dot to finish (Esc cancels)", ok=True)
-        elif d["mode"] == "move":
-            node = d["node"]
-            if isinstance(node, MomentarySwitch):
-                node.state = False
-            elif not d["moved"] and isinstance(node, Switch):
-                node.toggle()
-        self.redraw()
-
-    def on_double_click(self, e):
-        if self.tool != "select" or self.wire_draft:
-            return
-        wx, wy = self.s2w(e.x, e.y)
-        comment = self.comment_at(wx, wy)
-        if comment:
-            self._edit_comment(comment)
-            return
-        lbl_node = self.node_label_at(wx, wy)
-        if lbl_node:
-            self.rename(lbl_node)
-            return
-        node = self.node_at(wx, wy)
-        if node and not isinstance(node, Switch):
-            self.rename(node)
-
-    def on_right_click(self, e):
-        if self.wire_draft:
-            self.wire_draft = None
-            self.say("")
-            self.redraw()
-            return
-
-        if self.placing:
-            self.arm(None)
-            return
-
-        wx, wy = self.s2w(e.x, e.y)
-
-        comment = self.comment_at(wx, wy)
-        if comment:
-            menu = tk.Menu(self, tearoff=0)
-            menu.add_command(label="Edit Comment...",
-                             command=lambda: self._edit_comment(comment))
-            menu.add_command(label="Delete Comment",
-                             command=lambda: self._delete_comment(comment))
-            self._popup(menu, e)
-            return
-
-        stroke_idx = self.stroke_at(wx, wy)
-        if stroke_idx is not None:
-            menu = tk.Menu(self, tearoff=0)
-            menu.add_command(label="Delete Stroke",
-                             command=lambda: self._delete_stroke(stroke_idx))
-            menu.add_command(label="Clear All Strokes",
-                             command=self._clear_strokes)
-            self._popup(menu, e)
-            return
-
-        if self.tool != "select":
-            self.set_tool("select")
-            return
-
-        port = self.port_at(wx, wy)
-        if port and port[0] == "in":
-            self._delete_wire(port[1].id, port[2])
-            return
-
-        node = self.node_at(wx, wy)
+        node = self.node_at(wx, wy) or self.node_label_at(wx, wy)
         if node:
-            self.selected_node = node
-            self.redraw()
-            menu = tk.Menu(self, tearoff=0)
-            menu.add_command(label=f"Rename '{node.name}'...",
-                             command=lambda: self.rename(node))
-            if isinstance(node, ParametricGate):
-                menu.add_command(label=f"Set Bits ({node.bits})...",
-                                 command=lambda: self.set_bits(node))
-            menu.add_command(label="Delete", command=lambda: self.delete(node))
-            self._popup(menu, e)
-            return
+            if isinstance(node, Switch) and not isinstance(node, ButtonSwitch):
+                node.toggle(); self._commit_history(); self.redraw(); return
+            if isinstance(node, ButtonSwitch):
+                node.state = True; self.drag = {"mode": "button", "node": node}
+                self.redraw(); return
+            if shift:
+                (self.selected_nodes.discard(node.id) if node.id in self.selected_nodes
+                 else self.selected_nodes.add(node.id))
+            elif node.id not in self.selected_nodes:
+                self._clear_selection(); self.selected_nodes.add(node.id)
+            self._start_move_group(wx, wy, self.layout[node.id], node)
+            self._announce_selection(); self.redraw(); return
+
+        c = self.comment_at(wx, wy)
+        if c:
+            if shift:
+                (self.selected_comments.discard(c["id"]) if c["id"] in self.selected_comments
+                 else self.selected_comments.add(c["id"]))
+            elif c["id"] not in self.selected_comments:
+                self._clear_selection(); self.selected_comments.add(c["id"])
+            self._start_move_group(wx, wy, (c["x"], c["y"]))
+            self._announce_selection(); self.redraw(); return
+
+        idx = self.stroke_at(wx, wy)
+        if idx is not None:
+            st = self.strokes[idx]
+            if shift:
+                (self.selected_strokes.discard(id(st)) if id(st) in self.selected_strokes
+                 else self.selected_strokes.add(id(st)))
+            elif id(st) not in self.selected_strokes:
+                self._clear_selection(); self.selected_strokes.add(id(st))
+            self._start_move_group(wx, wy, st["points"][0])
+            self._announce_selection(); self.redraw(); return
 
         hit = self.wire_at(wx, wy)
         if hit:
-            menu = tk.Menu(self, tearoff=0)
-            menu.add_command(label="Delete Link",
-                             command=lambda: self._delete_wire(hit[0].id, hit[1]))
-            self._popup(menu, e)
+            key = (hit[0].id, hit[1])
+            if shift:
+                (self.selected_wires.discard(key) if key in self.selected_wires
+                 else self.selected_wires.add(key))
+            elif key not in self.selected_wires:
+                self._clear_selection(); self.selected_wires.add(key)
+            self._announce_selection(); self.redraw(); return
 
-    def _popup(self, menu, e):
-        try:
-            menu.tk_popup(e.x_root, e.y_root)
-        finally:
-            menu.grab_release()
+        self._start_select_box(wx, wy, shift); self.redraw()
 
-    def rename(self, node):
-        name = simpledialog.askstring("Rename", "New name:",
-                                      initialvalue=node.name, parent=self)
-        if name is None:
-            return
-        try:
-            self.circuit.rename(node, name)
-        except ValueError as exc:
-            self.say(str(exc))
-        self.redraw()
-
-    def set_bits(self, node):
-        dlg = BitsDialog(self, node, self.theme)
-        if dlg.result is None or dlg.result == node.bits:
-            return
-        old_inputs = list(zip(node.inputs, node.input_pins))
-        old_paths = {
-            s: self.wire_paths.pop((node.id, s), None)
-            for s in range(len(node.inputs))
-        }
-        try:
-            self.circuit.set_bits(node, dlg.result)
-        except ValueError as exc:
-            for s, pts in old_paths.items():
-                if pts is not None:
-                    self.wire_paths[(node.id, s)] = pts
-            self.say(str(exc))
-            return
-        for slot, (src, pin) in enumerate(zip(node.inputs, node.input_pins)):
-            if src is not None and slot < len(old_inputs) and old_inputs[slot] == (src, pin):
-                if old_paths.get(slot):
-                    self.wire_paths[(node.id, slot)] = old_paths[slot]
-        for other in self.circuit.nodes.values():
-            for slot, src in enumerate(other.inputs):
-                if src is None:
-                    self.wire_paths.pop((other.id, slot), None)
-        if self.selected_wire:
-            dst_id, slot = self.selected_wire
-            dst = self.circuit.nodes.get(dst_id)
-            if not dst or not (0 <= slot < len(dst.inputs)) or dst.inputs[slot] is None:
-                self.selected_wire = None
-        self.say(f"{node.name} set to {node.bits}-bit", ok=True)
-        self.redraw()
-
-    def delete(self, node):
-        self.circuit.remove(node)
-        del self.layout[node.id]
-        for key in [k for k in self.wire_paths if k[0] == node.id]:
-            del self.wire_paths[key]
-        for dst in self.circuit.nodes.values():
-            for slot, src in enumerate(dst.inputs):
-                if src is None:
-                    self.wire_paths.pop((dst.id, slot), None)
-        if self.selected_wire and self.selected_wire[0] == node.id:
-            self.selected_wire = None
-        if self.selected_node is node:
-            self.selected_node = None
-        self.redraw()
-
-    def _place(self, kind, wx, wy):
-        try:
-            node = self.circuit.add(kind)
-        except ValueError as exc:
-            self.say(str(exc))
-            return
+    def _place_at(self, wx, wy):
+        kind = self.placing
+        if not kind: return
+        node = self.circuit.add(kind)
         w, h = node_size(node)
-        self.layout[node.id] = self._snap(wx - w / 2, wy - h / 2)
-        self.selected_node = node
-        if isinstance(node, ParametricGate):
-            self.say("Right-click or click 'Set Bits' to change number of bits", ok=True)
-        self.redraw()
+        sx, sy = self._snap(wx - w / 2, wy - h / 2)
+        self.layout[node.id] = [sx, sy]
+        self._clear_selection(); self.selected_nodes.add(node.id)
+        self.arm(None); self._commit_history(); self.redraw()
 
-    # ---- comments & strokes
+    def on_motion(self, e):
+        if self._pan_drag: self.on_pan_motion(e); return
+        wx, wy = self.s2w(e.x, e.y); d = self.drag
+        if d:
+            m = d["mode"]
+            if m == "pen":
+                d["points"].append([wx, wy]); self.redraw(); return
+            if m == "move_group":
+                d["moved"] = True; self._apply_group_move(d, wx, wy); self.redraw(); return
+            if m == "select_box":
+                d["end"] = (wx, wy); d["moved"] = True; self.redraw(); return
+            if m == "eraser":
+                self._erase_along_segment(d["last"], (wx, wy)); d["last"] = (wx, wy)
+                self.redraw(); return
+            if m == "button": return
+        if self.wire_draft: return
+        if self.tool == "omni_eraser":
+            self._eraser_pos = (wx, wy); self.redraw()
 
-    def _add_comment(self, wx, wy):
-        dlg = CommentDialog(self, self.theme, title="Add Comment")
-        if not dlg.result:
-            return
-        cx, cy = self._snap(wx, wy)
-        self.comments.append({
-            "id": self._next_comment_id,
-            "x": cx,
-            "y": cy,
-            "text": dlg.result,
-        })
-        self._next_comment_id += 1
-        self.redraw()
+    def on_release(self, e):
+        if self._pan_drag: self.on_pan_release(e); return
+        wx, wy = self.s2w(e.x, e.y)
+        if self.wire_draft and self.wire_draft.get("press") is not None:
+            port = self.port_at(wx, wy)
+            if port and port[0] == "in":
+                src, pin = self.wire_draft["src"], self.wire_draft["pin"]
+                cursor = self._wire_cursor(wx, wy)
+                full = list(self.wire_draft["points"]) + [cursor]
+                self._finish_wire(src, pin, port[1], port[2], full,
+                                  branch=self.wire_draft.get("branch"))
+                self.wire_draft = None; self._commit_history(); self.redraw(); return
+            px, py = self.wire_draft["press"]
+            if math.hypot(wx - px, wy - py) > 15 / self.zoom:
+                self.wire_draft = None; self._commit_history(); self.redraw(); return
+            self.wire_draft["press"] = None
 
-    def _edit_comment(self, comment):
-        dlg = CommentDialog(self, self.theme, title="Edit Comment",
-                            initial=comment["text"])
-        if dlg.result is None:
-            return
-        if dlg.result:
-            comment["text"] = dlg.result
+        d = self.drag
+        if not d: return
+        m = d["mode"]
+        if m == "button":
+            d["node"].state = False; self.drag = None; self._commit_history(); self.redraw(); return
+        if m == "pen":
+            if len(d["points"]) > 1:
+                self.strokes.append({"points": d["points"], "color": d["color"]})
+            self.drag = None; self._commit_history(); self.redraw(); return
+        if m == "select_box":
+            x0, y0 = d["start"]; x1, y1 = d["end"]
+            rect = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+            nodes, wires, comments, strokes = self._items_in_box(*rect)
+            if d["additive"]:
+                self.selected_nodes = d["base_nodes"] | nodes
+                self.selected_wires = d["base_wires"] | wires
+                self.selected_comments = d["base_comments"] | comments
+                self.selected_strokes = d["base_strokes"] | strokes
+            else:
+                self.selected_nodes, self.selected_wires = nodes, wires
+                self.selected_comments, self.selected_strokes = comments, strokes
+            self.drag = None; self._announce_selection(); self.redraw(); return
+        if m == "move_group":
+            self.drag = None; self._commit_history(); self.redraw(); return
+        if m == "eraser":
+            self.drag = None; self._commit_history(); self.redraw(); return
+        self.drag = None; self._commit_history(); self.redraw()
+
+    def on_double_click(self, e):
+        if self._typing_in_input(): return
+        wx, wy = self.s2w(e.x, e.y)
+        node = self.node_at(wx, wy) or self.node_label_at(wx, wy)
+        if node: self.rename(node); return
+        c = self.comment_at(wx, wy)
+        if c: self._edit_comment(c)
+
+    def on_right_click(self, e):
+        if self.placing or self.wire_draft:
+            self.arm(None); self.wire_draft = None; self.redraw(); return
+        self._show_context_menu(*self.s2w(e.x, e.y), e.x_root, e.y_root)
+
+    def _show_context_menu(self, wx, wy, x_root, y_root):
+        menu = tk.Menu(self, tearoff=False)
+        node = self.node_at(wx, wy) or self.node_label_at(wx, wy)
+        if node:
+            self._clear_selection(); self.selected_nodes.add(node.id)
+            menu.add_command(label="Rename", command=lambda: self.rename(node))
+            if isinstance(node, ParametricGate):
+                menu.add_command(label=f"Set Bits ({node.bits}-bit)...",
+                                 command=lambda: self.set_bits(node))
+            menu.add_separator()
+            menu.add_command(label="Delete", command=self._delete_selection)
         else:
-            self.comments.remove(comment)
+            c = self.comment_at(wx, wy)
+            if c:
+                self._clear_selection(); self.selected_comments.add(c["id"])
+                menu.add_command(label="Edit", command=lambda: self._edit_comment(c))
+                menu.add_command(label="Delete", command=self._delete_selection)
+            else:
+                idx = self.stroke_at(wx, wy)
+                if idx is not None:
+                    st = self.strokes[idx]
+                    menu.add_command(label="Delete Stroke", command=lambda: self._delete_stroke(st))
+                    menu.add_command(label="Clear All Strokes", command=self._clear_strokes)
+                else:
+                    hit = self.wire_at(wx, wy)
+                    if hit:
+                        dst, slot = hit; key = (dst.id, slot)
+                        has = any((p["dst_id"], p["slot"]) == key for p in self.probes)
+                        menu.add_command(label="Delete Link",
+                                         command=lambda: self._delete_wire(dst.id, slot))
+                        menu.add_command(label="Remove Probe" if has else "Add Probe",
+                                         command=lambda: self._probe_wire(key))
+                    else:
+                        menu.add_command(label="Paste", command=self.paste_selection,
+                                         state="normal" if self._clipboard else "disabled")
+                        menu.add_command(label="Select All", command=self._on_select_all)
+        if menu.index("end") is not None:
+            try: menu.tk_popup(x_root, y_root)
+            finally: menu.grab_release()
         self.redraw()
 
-    def _delete_comment(self, comment):
-        if comment in self.comments:
-            self.comments.remove(comment)
-        self.redraw()
+    def _clear_selection(self):
+        self.selected_nodes.clear(); self.selected_wires.clear()
+        self.selected_comments.clear(); self.selected_strokes.clear()
 
-    def _delete_stroke(self, idx):
-        if 0 <= idx < len(self.strokes):
-            self.strokes.pop(idx)
-        self.redraw()
+    def _has_selection(self):
+        return bool(self.selected_nodes or self.selected_wires
+                    or self.selected_comments or self.selected_strokes)
 
-    def _clear_strokes(self):
-        self.strokes.clear()
-        self.redraw()
-
-    # ---- drawing
+    # ---- drawing -----------------------------------------------------
 
     def redraw(self):
         c = self.canvas
-        t = self.theme
         c.delete("all")
-        self._comment_boxes = {}
-
-        if self.snap_enabled:
-            self._draw_grid()
-
-        try:
-            values = self.circuit.evaluate_all()
-        except RuntimeError as exc:
-            self.say(str(exc))
-            values = {
-                n.id: [False] * max(1, n.n_outputs,
-                                    len(n.inputs) if isinstance(n, SevenSegment) else 0)
-                for n in self.circuit.nodes.values()
-            }
-
-        for dst in self.circuit.nodes.values():      # wires under nodes
+        self._draw_grid()
+        for s in self.strokes: self._draw_stroke(s)
+        values = self.circuit.evaluate_all()
+        for dst in self.circuit.nodes.values():
             for slot, src in enumerate(dst.inputs):
                 if src:
-                    pin = dst.input_pins[slot]
-                    pts = self._wire_points(dst, slot)
-                    selected = self.selected_wire == (dst.id, slot)
-                    self._wire_poly(pts, values[src.id][pin], selected=selected)
-
-        active_wire = (self.drag if (self.drag and self.drag["mode"] == "wire")
-                       else self.wire_draft)
-        if active_wire:
-            preview = _append_grid_step(active_wire["path"], active_wire["pos"])
-            self._wire_preview(preview)
-
-        for node in self.circuit.nodes.values():
-            self._draw_node(node, self.layout[node.id], values)
-
+                    self._draw_wire(dst, slot, (dst.id, slot) in self.selected_wires, values)
+        for jx, jy in self.junctions: self._draw_junction(jx, jy)
         for comment in self.comments:
-            self._draw_comment(comment)
-
-        for stroke in self.strokes:
-            pts = stroke["points"]
-            if len(pts) >= 2:
-                flat = [v for wx, wy in pts for v in self.w2s(wx, wy)]
-                c.create_line(*flat, width=self._lw(2),
-                              fill=stroke["color"] or t["ink"],
-                              capstyle="round", joinstyle="round")
+            self._draw_comment(comment, comment["id"] in self.selected_comments)
+        for node in self.circuit.nodes.values():
+            if node.id not in self.layout: continue
+            self._draw_node(node, node.id in self.selected_nodes, values)
+        for probe in self.probes: self._draw_probe(probe, values)
+        if self.wire_draft: self._draw_wire_draft()
+        if self.drag and self.drag.get("mode") == "select_box": self._draw_select_box(self.drag)
+        if self._eraser_pos: self._draw_eraser_cursor()
 
     def _draw_grid(self):
-        c = self.canvas
-        grid_color = self.theme["grid"]
-        cw = max(c.winfo_width(), 1200)
-        ch = max(c.winfo_height(), 800)
-        wx0, wy0 = self.s2w(0, 0)
-        wx1, wy1 = self.s2w(cw, ch)
-        step = GRID_SIZE
-        while step * self.zoom < 10:
-            step *= 2
-        gx = math.floor(wx0 / step) * step
-        while gx <= wx1:
-            sx, _ = self.w2s(gx, 0)
-            c.create_line(sx, 0, sx, ch, fill=grid_color)
-            gx += step
-        gy = math.floor(wy0 / step) * step
-        while gy <= wy1:
-            _, sy = self.w2s(0, gy)
-            c.create_line(0, sy, cw, sy, fill=grid_color)
-            gy += step
+        c = self.canvas; t = self.theme
+        w, h = c.winfo_width(), c.winfo_height()
+        if w <= 1 or h <= 1: return
+        wx0, wy0 = self.s2w(0, 0); wx1, wy1 = self.s2w(w, h)
+        x = math.floor(wx0 / GRID_SIZE) * GRID_SIZE
+        while x <= wx1:
+            sx, _ = self.w2s(x, 0); c.create_line(sx, 0, sx, h, fill=t["grid"], width=1); x += GRID_SIZE
+        y = math.floor(wy0 / GRID_SIZE) * GRID_SIZE
+        while y <= wy1:
+            _, sy = self.w2s(0, y); c.create_line(0, sy, w, sy, fill=t["grid"], width=1); y += GRID_SIZE
 
-    def _draw_comment(self, comment):
-        c = self.canvas
-        t = self.theme
-        wx, wy = comment["x"], comment["y"]
-        sx, sy = self.w2s(wx + 7, wy + 5)
-        tid = c.create_text(sx, sy, text=comment["text"], anchor="nw",
-                            width=round(220 * self.zoom),
-                            font=self._font(9), fill=t["comment_text"])
-        bx0, by0, bx1, by1 = c.bbox(tid)
-        pad_x, pad_y = 7 * self.zoom, 5 * self.zoom
-        sbox = (bx0 - pad_x, by0 - pad_y, bx1 + pad_x, by1 + pad_y)
-        rid = c.create_rectangle(*sbox, fill=t["comment_bg"],
-                                 outline=t["comment_border"], width=1)
-        c.tag_lower(rid, tid)
-        w0, w1 = self.s2w(sbox[0], sbox[1]), self.s2w(sbox[2], sbox[3])
-        self._comment_boxes[comment["id"]] = (w0[0], w0[1], w1[0], w1[1])
-
-    def _wire_poly(self, pts, on, selected=False):
-        if len(pts) < 2:
+    def _draw_stroke(self, stroke):
+        if not stroke["points"]: return
+        color = stroke.get("color") or self.theme["ink"]
+        screen = [self.w2s(x, y) for x, y in stroke["points"]]
+        if len(screen) == 1:
+            x, y = screen[0]; r = self._lw(2)
+            self.canvas.create_oval(x - r, y - r, x + r, y + r, fill=color, outline=color)
             return
+        flat = [c for pt in screen for c in pt]
+        self.canvas.create_line(*flat, fill=color, width=self._lw(2), capstyle="round", joinstyle="round")
+
+    def _draw_wire(self, dst, slot, selected, values):
+        src = dst.inputs[slot]
+        if not src: return
+        pts = self._wire_points(dst, slot)
+        if len(pts) < 2: return
+        pin = dst.input_pins[slot]
+        on = src.id in values and values[src.id][pin]
         t = self.theme
-        flat = [v for wx, wy in pts for v in self.w2s(wx, wy)]
-        if selected:
-            self.canvas.create_line(*flat, width=self._lw(5), fill=t["wire_sel"],
-                                    joinstyle="miter")
-        self.canvas.create_line(*flat, width=self._lw(2),
-                                fill=t["wire_on"] if on else t["wire_off"],
-                                joinstyle="miter")
+        color = t["wire_sel"] if selected else (t["wire_on"] if on else t["wire_off"])
+        width = self._lw(3 if selected else 2)
+        screen = [self.w2s(x, y) for x, y in pts]
+        for a, b in zip(screen, screen[1:]):
+            self.canvas.create_line(a[0], a[1], b[0], b[1], fill=color, width=width, capstyle="round")
 
-    def _wire_preview(self, pts):
-        if len(pts) < 2:
-            return
+    def _draw_junction(self, x, y):
+        cx, cy = self.w2s(x, y); r = max(2, 4 * self.zoom)
+        self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r,
+                                fill=self.theme["wire_on"], outline=self.theme["wire_on"])
+
+    def _draw_comment(self, comment, selected):
         t = self.theme
-        flat = [v for wx, wy in pts for v in self.w2s(wx, wy)]
-        self.canvas.create_line(*flat, width=self._lw(2), fill=t["wire_draft"],
-                                dash=(5, 3), joinstyle="miter")
-        r = 3 * self.zoom
-        for wx, wy in pts[1:-1]:
-            sx, sy = self.w2s(wx, wy)
-            self.canvas.create_oval(sx - r, sy - r, sx + r, sy + r,
-                                    fill=t["wire_draft"], outline="")
+        sx, sy = self.w2s(comment["x"], comment["y"])
+        text = comment["text"] or "(empty)"
+        tid = self.canvas.create_text(sx + 8, sy + 6, anchor="nw", text=text,
+                                      fill=t["comment_text"], font=self._font(10))
+        bbox = self.canvas.bbox(tid)
+        if not bbox: return
+        x0, y0, x1, y1 = bbox
+        bg = self.canvas.create_rectangle(x0 - 8, y0 - 6, x1 + 8, y1 + 6, fill=t["comment_bg"],
+                                          outline=t["wire_sel"] if selected else t["comment_border"])
+        self.canvas.tag_lower(bg, tid)
+        wx0, wy0 = self.s2w(x0 - 8, y0 - 6); wx1, wy1 = self.s2w(x1 + 8, y1 + 6)
+        self._comment_boxes[comment["id"]] = (wx0, wy0, wx1, wy1)
 
-    def _dot(self, p, on=False):
-        t = self.theme
-        sx, sy = self.w2s(p[0], p[1])
-        r = 4 * self.zoom
-        self.canvas.create_oval(sx - r, sy - r, sx + r, sy + r,
-                                fill=t["wire_on"] if on else t["dot_off"],
-                                outline=t["ink"], width=max(1, round(self.zoom)))
-
-    def _draw_gate(self, kind, wx, wy):
-        c = self.canvas
-        t = self.theme
-        lines, body, back, inverted = gate_shapes(kind)
-        lw = self._lw(2)
-
-        def sc(pts):
-            return [v for px, py in pts for v in self.w2s(wx + _gx(px), wy + _gy(py))]
-
-        for a, b in lines:
-            c.create_line(sc([a, b]), width=lw, fill=t["ink"])
-        c.create_polygon(sc(body), fill=t["gate_fill"], outline=t["ink"], width=lw)
-        if back:
-            c.create_line(sc(back), width=lw, fill=t["ink"])
-        if inverted:
-            bx, by, r = BUBBLE
-            rx = r * GATE_SCALE_X * self.zoom
-            ry = r * GATE_SCALE_Y * self.zoom
-            cx, cy = self.w2s(wx + _gx(bx), wy + _gy(by))
-            c.create_oval(cx - rx, cy - ry, cx + rx, cy + ry,
-                          fill=t["gate_fill"], outline=t["ink"], width=lw)
-
-    def _draw_ic(self, node, wx, wy):
-        c = self.canvas
-        t = self.theme
-        w, h = node_size(node)
-        rows = max(len(node.inputs), node.n_outputs, 1)
-        sx0, sy0 = self.w2s(wx, wy)
-        sx1, sy1 = self.w2s(wx + w, wy + h)
-        _, div_y = self.w2s(wx, wy + TITLE_ROW)
-        lw = self._lw(2)
-
-        c.create_rectangle(sx0, sy0, sx1, sy1, fill=t["custom_fill"],
-                           outline=t["ink"], width=lw)
-        c.create_line(sx0, div_y, sx1, div_y, fill=t["ink"], width=max(1, round(self.zoom)))
-        tx, ty = self.w2s(wx + w / 2, wy + TITLE_ROW / 2)
-        c.create_text(tx, ty, text=ic_title(node),
-                      font=self._font(9, "bold"), fill=t["text"])
-        for slot, label in enumerate(node.input_names):
-            px, py = self.w2s(wx + 8, wy + ic_pin_y(len(node.inputs), rows, slot))
-            c.create_text(px, py, text=label, anchor="w",
-                          font=self._font(8), fill=t["text"])
-        for pin, label in enumerate(node.output_names):
-            px, py = self.w2s(wx + w - 8, wy + ic_pin_y(node.n_outputs, rows, pin))
-            c.create_text(px, py, text=label, anchor="e",
-                          font=self._font(8), fill=t["text"])
-
-    def _draw_sevenseg(self, node, wx, wy, seg_values):
-        c = self.canvas
-        t = self.theme
-        w, h = SEVENSEG_SIZE
-        sx0, sy0 = self.w2s(wx, wy)
-        sx1, sy1 = self.w2s(wx + w, wy + h)
-        c.create_rectangle(sx0, sy0, sx1, sy1, fill=t["seg_box"],
-                           outline=t["ink"], width=self._lw(2))
-
-        for slot, label in enumerate(node.input_names):
-            lx, ly = self.w2s(wx + 10, wy + SEVENSEG_PIN_PITCH * (slot + 1))
-            c.create_text(lx, ly, text=label, anchor="w",
-                          font=self._font(9, "bold"), fill=t["text"])
-
-        dx, dy = wx + 30, wy + 12
-        dw, dh = 80, 136
-        bx0, by0 = self.w2s(dx, dy)
-        bx1, by1 = self.w2s(dx + dw, dy + dh)
-        c.create_rectangle(bx0, by0, bx1, by1, fill=t["seg_screen"],
-                           outline=t["border"], width=1)
-
-        for idx, (label, pts, center) in enumerate(SEVENSEG_POLYS):
-            lit = seg_values[idx] if idx < len(seg_values) else False
-            poly = [v for px, py in pts for v in self.w2s(dx + px, dy + py)]
-            c.create_polygon(poly,
-                             fill=t["seg_on"] if lit else t["seg_off"],
-                             outline="")
-            cx, cy = self.w2s(dx + center[0], dy + center[1])
-            c.create_text(cx, cy, text=label,
-                          font=self._font(6, "bold"),
-                          fill=t["seg_label_on"] if lit else t["seg_label_off"])
-
-    def _draw_node(self, node, pos, values):
-        c, (wx, wy) = self.canvas, pos
-        t = self.theme
-        w, h = node_size(node)
-        kind = style(node)
-        lw = self._lw(2)
-
-        if kind == "switch":
-            sx0, sy0 = self.w2s(wx, wy)
-            sx1, sy1 = self.w2s(wx + w, wy + h)
-            cx, cy = self.w2s(wx + w / 2, wy + h / 2)
-            c.create_rectangle(sx0, sy0, sx1, sy1, width=lw, outline=t["ink"],
-                               fill=t["switch_on"] if node.state else t["switch_off"])
-            c.create_text(cx, cy, text="1" if node.state else "0",
-                          font=self._font(16, "bold"),
-                          fill=t["switch_text_on"] if node.state else t["switch_text_off"])
-        elif kind == "momentary":
-            sx0, sy0 = self.w2s(wx, wy)
-            sx1, sy1 = self.w2s(wx + w, wy + h)
-            c.create_rectangle(sx0, sy0, sx1, sy1, width=lw, outline=t["ink"],
-                               fill=t["switch_off"])
-            cx, cy = self.w2s(wx + w / 2, wy + h / 2)
-            r = 13 * self.zoom
-            c.create_oval(cx - r, cy - r, cx + r, cy + r, width=lw, outline=t["ink"],
-                          fill=t["switch_on"] if node.state else t["lamp_off"])
-            c.create_text(cx, cy, text="1" if node.state else "0",
-                          font=self._font(11, "bold"),
-                          fill=t["switch_text_on"] if node.state else t["switch_text_off"])
-        elif kind == "lamp":
-            sx0, sy0 = self.w2s(wx, wy)
-            sx1, sy1 = self.w2s(wx + w, wy + h)
-            c.create_oval(sx0, sy0, sx1, sy1, width=lw, outline=t["ink"],
-                          fill=t["lamp_on"] if values[node.id][0] else t["lamp_off"])
-        elif kind == "sevenseg":
-            self._draw_sevenseg(node, wx, wy, values[node.id])
-        elif kind == "ic":
-            self._draw_ic(node, wx, wy)
+    def _draw_probe(self, probe, values):
+        dst = self.circuit.nodes.get(probe["dst_id"])
+        if not dst or not (0 <= probe["slot"] < len(dst.inputs)): return
+        src = dst.inputs[probe["slot"]]
+        if not src: return
+        pin = dst.input_pins[probe["slot"]]
+        on = src.id in values and values[src.id][pin]
+        pts = self._wire_points(dst, probe["slot"])
+        if len(pts) < 2: return
+        total = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+        if total == 0: return
+        half, acc = total / 2, 0
+        for a, b in zip(pts, pts[1:]):
+            seg = math.hypot(b[0] - a[0], b[1] - a[1])
+            if acc + seg >= half:
+                t_ = (half - acc) / seg if seg else 0
+                mid = (a[0] + t_ * (b[0] - a[0]), a[1] + t_ * (b[1] - a[1])); break
+            acc += seg
         else:
-            self._draw_gate(node.kind, wx, wy)
+            mid = pts[-1]
+        cx, cy = self.w2s(*mid); r = 10 * self.zoom
+        t = self.theme
+        fill = t["wire_on"] if on else t["wire_off"]
+        self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill=t["bg"],
+                                outline=fill, width=self._lw(2))
+        self.canvas.create_text(cx, cy, text="1" if on else "0", fill=fill,
+                                font=self._font(9, "bold"))
 
-        if node is self.selected_node:
-            bx0, by0, bx1, by1 = node_box(node)
-            p = 4
-            sx0, sy0 = self.w2s(wx + bx0 - p, wy + by0 - p)
-            sx1, sy1 = self.w2s(wx + bx1 + p, wy + by1 + p)
-            c.create_rectangle(sx0, sy0, sx1, sy1, outline=t["select_box"],
-                               width=max(1, round(1.5 * self.zoom)), dash=(4, 3))
+    def _draw_wire_draft(self):
+        d = self.wire_draft
+        src, pin = d["src"], d["pin"]
+        start = output_port(src, self.layout[src.id], pin)
+        cursor = d["pos"] if d.get("pos") else start
+        waypoints = self._waypoints_on_frame(d["points"][1:])
+        a_stub = [start[0] + GRID_SIZE, start[1]]
+        poly = _orth_polyline(a_stub, waypoints, cursor, snap=self.snap_enabled)
+        pts = _simplify_orth([list(start)] + poly)
+        screen = [self.w2s(x, y) for x, y in pts]
+        for a, b in zip(screen, screen[1:]):
+            self.canvas.create_line(a[0], a[1], b[0], b[1], fill=self.theme["wire_draft"],
+                                    width=self._lw(2), dash=(4, 3))
+        for wp in waypoints:
+            sx, sy = self.w2s(wp[0], wp[1])
+            r = max(2, 4 * self.zoom)
+            self.canvas.create_oval(sx - r, sy - r, sx + r, sy + r,
+                                    fill=self.theme["wire_draft"], outline="")
 
-        lx, ly = self.w2s(wx + w / 2, wy + label_y(node))
-        c.create_text(lx, ly, text=node.name,
-                      font=self._font(8), fill=t["muted"])
+    def _draw_select_box(self, d):
+        x0, y0 = self.w2s(*d["start"]); x1, y1 = self.w2s(*d["end"])
+        self.canvas.create_rectangle(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1),
+                                     outline=self.theme["select_box"], width=self._lw(2), dash=(5, 3))
 
+    def _draw_eraser_cursor(self):
+        cx, cy = self.w2s(*self._eraser_pos); r = ERASER_RADIUS * self.zoom
+        self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r,
+                                outline=self.theme["wire_sel"], width=self._lw(2))
+
+    def _draw_node(self, node, selected, values):
+        x, y = self.layout[node.id]
+        k = style(node)
+        if k == "gate":      self._draw_gate(node, x, y, selected)
+        elif k == "switch":  self._draw_switch(node, x, y, selected)
+        elif k == "button":  self._draw_button(node, x, y, selected)
+        elif k == "lamp":    self._draw_lamp(node, x, y, selected, values)
+        elif k == "sevenseg":self._draw_sevenseg(node, x, y, selected, values)
+        else:                self._draw_ic(node, x, y, selected, values)
+        self._draw_pin_dots(node, values)
+        w = node_size(node)[0]; cx = x + w / 2; ly = y + label_y(node)
+        self.canvas.create_text(*self.w2s(cx, ly), text=node.name, fill=self.theme["text"],
+                                font=self._font(11), anchor="n")
+
+    def _draw_pin_dots(self, node, values):
+        t = self.theme; r = max(2, 3 * self.zoom)
+        for slot in range(len(node.inputs)):
+            px, py = input_port(node, self.layout[node.id], slot)
+            spx, spy = self.w2s(px, py)
+            self.canvas.create_oval(spx - r, spy - r, spx + r, spy + r,
+                                    fill=t["dot_off"], outline=t["border"], width=self._lw(1))
         for pin in range(node.n_outputs):
-            self._dot(output_port(node, pos, pin), values[node.id][pin])
-        for slot, src in enumerate(node.inputs):
-            on = bool(src) and values[src.id][node.input_pins[slot]]
-            self._dot(input_port(node, pos, slot), on)
+            px, py = output_port(node, self.layout[node.id], pin)
+            spx, spy = self.w2s(px, py)
+            on = node.id in values and values[node.id][pin]
+            self.canvas.create_oval(spx - r, spy - r, spx + r, spy + r,
+                                    fill=t["wire_on"] if on else t["dot_off"],
+                                    outline=t["border"], width=self._lw(1))
+
+    def _flat(self, pts):
+        out = []
+        for x, y in pts:
+            sx, sy = self.w2s(x, y); out.extend((sx, sy))
+        return out
+
+    def _draw_gate(self, node, x, y, selected):
+        t = self.theme
+        lines, body, back, inverted = gate_shapes(node.kind)
+        def w(pts): return [(x + _gx(px), y + _gy(py)) for px, py in pts]
+        outline = t["wire_sel"] if selected else t["border"]
+        self.canvas.create_polygon(self._flat(w(body)), fill=t["gate_fill"],
+                                   outline=outline, width=self._lw(2))
+        if back:
+            self.canvas.create_line(self._flat(w(back)), fill=t["border"], width=self._lw(2))
+        for (sx, sy), (ex, ey) in lines[:-1]:
+            self.canvas.create_line(*self._flat(w([(sx, sy), (ex, ey)])),
+                                    fill=t["border"], width=self._lw(2))
+        (sx, sy), (ex, ey) = lines[-1]
+        self.canvas.create_line(*self._flat(w([(sx, sy), (ex, ey)])),
+                                fill=t["border"], width=self._lw(2))
+        if inverted:
+            bx, by = self.w2s(x + _gx(BUBBLE[0]), y + _gy(BUBBLE[1]))
+            br = BUBBLE[2] * GATE_SCALE_Y * self.zoom
+            self.canvas.create_oval(bx - br, by - br, bx + br, by + br,
+                                    fill=t["gate_fill"], outline=t["border"], width=self._lw(2))
+
+    def _draw_ic(self, node, x, y, selected, values):
+        t = self.theme; w, h = ic_size(node)
+        outline = t["wire_sel"] if selected else t["border"]
+        self._rect(x, y, w, h, t["custom_fill"], outline)
+        self.canvas.create_text(*self.w2s(x + w / 2, y + GRID_SIZE / 2),
+                                text=ic_title(node), fill=t["text"],
+                                font=self._font(9, "bold"), anchor="center")
+        rows = max(len(node.inputs), node.n_outputs, 1)
+        for slot, name in enumerate(node.input_names):
+            py = ic_pin_y(len(node.inputs), rows, slot)
+            self.canvas.create_text(*self.w2s(x + 4, y + py), text=name, fill=t["text"],
+                                    font=self._font(8), anchor="w")
+        for pin, name in enumerate(node.output_names):
+            py = ic_pin_y(node.n_outputs, rows, pin)
+            self.canvas.create_text(*self.w2s(x + w - 4, y + py), text=name, fill=t["text"],
+                                    font=self._font(8), anchor="e")
+
+    def _draw_switch(self, node, x, y, selected):
+        t = self.theme; w, h = SWITCH_SIZE; on = node.state
+        self._rect(x, y, w, h, t["switch_on"] if on else t["switch_off"],
+                   t["wire_sel"] if selected else t["border"])
+        self.canvas.create_text(*self.w2s(x + w / 2, y + h / 2), text="1" if on else "0",
+                                fill=t["switch_text_on"] if on else t["switch_text_off"],
+                                font=self._font(14, "bold"))
+
+    def _draw_button(self, node, x, y, selected):
+        t = self.theme; w, h = BUTTON_SIZE; on = node.state
+        self._rect(x, y, w, h, t["switch_on"] if on else t["switch_off"],
+                   t["wire_sel"] if selected else t["border"])
+        self.canvas.create_text(*self.w2s(x + w / 2, y + h / 2), text="PUSH",
+                                fill=t["switch_text_on"] if on else t["switch_text_off"],
+                                font=self._font(10, "bold"))
+
+    def _draw_lamp(self, node, x, y, selected, values):
+        t = self.theme; w, h = LAMP_SIZE
+        on = node.id in values and values[node.id][0]
+        cx, cy = self.w2s(x + w / 2, y + h / 2); r = w / 2 * self.zoom
+        self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r,
+                                fill=t["lamp_on"] if on else t["lamp_off"],
+                                outline=t["wire_sel"] if selected else t["border"],
+                                width=self._lw(2))
+
+    def _draw_sevenseg(self, node, x, y, selected, values):
+        t = self.theme; w, h = SEVENSEG_SIZE
+        self._rect(x, y, w, h, t["seg_box"], t["wire_sel"] if selected else t["border"])
+        sx0, sy0 = x + 20, y + 12
+        self._rect(sx0, sy0, 80, 136, t["seg_screen"], t["seg_screen"])
+        on_vals = values.get(node.id, [False] * 7)
+        for i, (label, pts, _c) in enumerate(SEVENSEG_POLYS):
+            on = on_vals[i] if i < len(on_vals) else False
+            fill = t["seg_on"] if on else t["seg_off"]
+            flat = []
+            for px, py in pts:
+                sx, sy = self.w2s(sx0 + px, sy0 + py); flat.extend((sx, sy))
+            self.canvas.create_polygon(flat, fill=fill, outline=fill)
+
+    def _rect(self, x, y, w, h, fill, outline):
+        sx0, sy0 = self.w2s(x, y); sx1, sy1 = self.w2s(x + w, y + h)
+        self.canvas.create_rectangle(sx0, sy0, sx1, sy1, fill=fill, outline=outline,
+                                     width=self._lw(2))
+
+
+def main():
+    App().mainloop()
 
 
 if __name__ == "__main__":
-    App().mainloop()
+    main()
