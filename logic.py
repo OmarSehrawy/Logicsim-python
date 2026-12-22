@@ -25,6 +25,7 @@ class base_gate():
     def __init__(self, name):
         self.name = name
         self.id = None
+        self.orientation = 0  # clockwise quarter-turns: 0, 90, 180, 270
         # One slot per input pin: the node feeding it (or None), and which of
         # that node's output pins is used.
         self.inputs = [None] * self.max_inputs
@@ -529,8 +530,16 @@ class Circuit:
         dst.remove_input(slot)
 
     def _depends_on(self, node, target):
-        return any(s is target or (s and self._depends_on(s, target))
-                   for s in node.inputs)
+        # Visit each node once: shared sources made the recursive walk exponential.
+        seen, stack = set(), [node]
+        while stack:
+            for src in stack.pop().inputs:
+                if src is target:
+                    return True
+                if src and src not in seen:
+                    seen.add(src)
+                    stack.append(src)
+        return False
 
     def terminals(self, layout):
         """(switches, lamps), each ordered top to bottom by position in `layout`."""
@@ -582,6 +591,7 @@ class Circuit:
                 "id": n.id,
                 "kind": n.kind,
                 "name": n.name,
+                "orientation": getattr(n, "orientation", 0),
                 "inputs": [[s.id, p] if s else None
                            for s, p in zip(n.inputs, n.input_pins)],
                 "x": layout[n.id][0],
@@ -605,6 +615,7 @@ class Circuit:
         for e in data["nodes"]:
             node = circuit.add(e["kind"], e["id"])
             node.name = e.get("name", node.name)
+            node.orientation = int(e.get("orientation", 0)) % 360
             layout[node.id] = [e["x"], e["y"]]
             if isinstance(node, Switch):
                 node.state = bool(e.get("state", False))
