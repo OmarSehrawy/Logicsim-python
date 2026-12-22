@@ -1,4 +1,6 @@
 """GUI layer of the gate simulator v2 (tkinter)."""
+import base64
+import contextlib
 import heapq
 import json
 import math
@@ -7,10 +9,11 @@ import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from main import (
-    ButtonSwitch, Circuit, CustomGate, Lamp, Library,
-    ParametricGate, SevenSegment, Switch,
-)
+from icons import TOOL_ICON_PNG, TOOLBAR_ICON_PNG
+from logic import (ButtonSwitch, Circuit, CustomGate, Lamp, Library, ParametricGate,
+                   SevenSegment, Switch)
+
+
 
 
 def _app_dir():
@@ -121,7 +124,7 @@ def ic_size(node):
     return w, (rows + 2) * GRID_SIZE
 
 
-def node_size(node):
+def base_node_size(node):
     k = style(node)
     if k == "switch":   return SWITCH_SIZE
     if k == "button":   return BUTTON_SIZE
@@ -131,16 +134,35 @@ def node_size(node):
     return GATE_W, GATE_H
 
 
+def node_size(node):
+    w, h = base_node_size(node)
+    return (h, w) if getattr(node, "orientation", 0) % 180 else (w, h)
+
+
+def rotate_local(node, px, py):
+    w, h = base_node_size(node)
+    angle = getattr(node, "orientation", 0) % 360
+    if angle == 90: return h - py, px
+    if angle == 180: return w - px, h - py
+    if angle == 270: return py, w - px
+    return px, py
+
+
+def unrotated_origin(node, pos):
+    x, y = pos
+    w, h = base_node_size(node)
+    rw, rh = node_size(node)
+    return x + (rw - w) / 2, y + (rh - h) / 2
+
+
 def node_box(node):
     w, h = node_size(node)
-    if style(node) == "gate":
+    if style(node) == "gate" and getattr(node, "orientation", 0) % 180 == 0:
         return 0, _gy(SVG_TOP), w, _gy(SVG_BOTTOM)
     return 0, 0, w, h
 
 
 def label_y(node):
-    if style(node) == "gate":
-        return _gy(SVG_BOTTOM) + 10
     return node_size(node)[1] + 10
 
 
@@ -150,27 +172,26 @@ def ic_pin_y(count, rows, index):
 
 
 def input_port(node, pos, slot):
-    k = style(node)
-    if k == "gate":
-        return pos[0] + _gx(SVG_IN_X), pos[1] + _gy(SVG_PIN_Y[len(node.inputs)][slot])
-    if k == "sevenseg":
-        return pos[0], pos[1] + SEVENSEG_PIN_PITCH * (slot + 1)
-    _, h = node_size(node)
-    if k == "ic":
+    k = style(node); w, h = base_node_size(node)
+    if k == "gate": px, py = _gx(SVG_IN_X), _gy(SVG_PIN_Y[len(node.inputs)][slot])
+    elif k == "sevenseg": px, py = 0, SEVENSEG_PIN_PITCH * (slot + 1)
+    elif k == "ic":
         rows = max(len(node.inputs), node.n_outputs, 1)
-        return pos[0], pos[1] + ic_pin_y(len(node.inputs), rows, slot)
-    return pos[0], pos[1] + h / 2
+        px, py = 0, ic_pin_y(len(node.inputs), rows, slot)
+    else: px, py = 0, h / 2
+    rx, ry = rotate_local(node, px, py)
+    return pos[0] + rx, pos[1] + ry
 
 
 def output_port(node, pos, pin=0):
-    k = style(node)
-    if k == "gate":
-        return pos[0] + _gx(SVG_OUT_X), pos[1] + _gy(SVG_MID_Y)
-    w, h = node_size(node)
-    if k == "ic":
+    k = style(node); w, h = base_node_size(node)
+    if k == "gate": px, py = _gx(SVG_OUT_X), _gy(SVG_MID_Y)
+    elif k == "ic":
         rows = max(len(node.inputs), node.n_outputs, 1)
-        return pos[0] + w, pos[1] + ic_pin_y(node.n_outputs, rows, pin)
-    return pos[0] + w, pos[1] + h / 2
+        px, py = w, ic_pin_y(node.n_outputs, rows, pin)
+    else: px, py = w, h / 2
+    rx, ry = rotate_local(node, px, py)
+    return pos[0] + rx, pos[1] + ry
 
 
 def cubic(p0, c1, c2, p1, steps=16):
@@ -398,6 +419,14 @@ def _astar_orth_route(start, goal, obstacles=(), grid=GRID_SIZE):
 
 # ------------------------------------------------------------------ dialogs
 
+def _center(win, parent):
+    """Place `win` over the middle of `parent`."""
+    win.update_idletasks()
+    x = parent.winfo_rootx() + (parent.winfo_width() - win.winfo_reqwidth()) // 2
+    y = parent.winfo_rooty() + (parent.winfo_height() - win.winfo_reqheight()) // 2
+    win.geometry(f"+{max(0, x)}+{max(0, y)}")
+
+
 class _Dialog(tk.Toplevel):
     def __init__(self, parent, title, theme):
         super().__init__(parent)
@@ -407,7 +436,12 @@ class _Dialog(tk.Toplevel):
 
     def _buttons(self, ok_cmd=None, ok_label="OK"):
         t = self.theme
-        f = tk.Frame(self, bg=t["panel_bg"]); f.pack(pady=(0, 10))
+        f = tk.Frame(self, bg=t["panel_bg"])
+        if self.grid_slaves():          # Tk can't mix grid and pack in one window
+            columns, rows = self.grid_size()
+            f.grid(row=rows, column=0, columnspan=columns, pady=(0, 10))
+        else:
+            f.pack(pady=(0, 10))
         if ok_cmd:
             tk.Button(f, text=ok_label, width=10, command=ok_cmd, bg=t["btn_bg"],
                       fg=t["text"], activebackground=t["btn_active"]).pack(side="left", padx=4)
@@ -417,6 +451,7 @@ class _Dialog(tk.Toplevel):
 
     def _show(self, focus=None):
         if focus: focus.focus_set()
+        _center(self, self.master)
         self.grab_set(); self.wait_window()
 
 
@@ -541,6 +576,13 @@ class TruthTableWindow(tk.Toplevel):
 
 # -------------------------------------------------------------------- app
 
+def _cached_frame(method):
+    def wrapper(self, *args, **kwargs):
+        with self._frame_cache():
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -552,6 +594,8 @@ class App(tk.Tk):
         self.layout = {}
         self.wire_paths = {}
         self._route_cache = {}
+        self._frame = None
+        self._redraw_pending = False
         self.strokes = []
         self.comments = []
         self._comment_boxes = {}
@@ -635,14 +679,36 @@ class App(tk.Tk):
                 self.iconphoto(True, self._icon_img)
             except tk.TclError: pass
 
+    def _toolbar_icon(self, key):
+        icon_theme = "dark" if self.dark_mode else "light"
+        cache_key = (icon_theme, key)
+        image = self.toolbar_icon_images.get(cache_key)
+        if image is None:
+            image = tk.PhotoImage(data=TOOLBAR_ICON_PNG[cache_key])
+            self.toolbar_icon_images[cache_key] = image
+        return image
+
     def _build_ui(self):
         self.bar1 = tk.Frame(self); self.bar1.pack(fill="x")
         self.menu_buttons = []
-        for text, cmd in (("New File", self.new_file), ("Open File", self.open_file),
-                          ("Save File", self.save_file), ("Templates", self.show_templates),
+        self.toolbar_icon_images = {}
+        self.toolbar_icon_buttons = {}
+        for key, label, cmd in (("new", "New file", self.new_file),
+                                ("open", "Open file", self.open_file),
+                                ("save", "Save file", self.save_file),
+                                ("undo", "Undo", self.undo),
+                                ("redo", "Redo", self.redo)):
+            image = self._toolbar_icon(key)
+            b = tk.Button(self.bar1, image=image, text="", command=cmd, relief="flat",
+                          bd=0, padx=5, pady=3, width=34, height=32)
+            b.pack(side="left"); self.toolbar_icon_buttons[key] = b
+            b.bind("<Enter>", lambda _e, tip=label: self.status.configure(text=tip))
+            b.bind("<Leave>", lambda _e: self.status.configure(text=getattr(self, "_tool_hint", "")))
+            self.menu_buttons.append(b)
+        for text, cmd in (("Templates", self.show_templates),
                           ("Key List", self.show_key_list), ("Create Gate", self.create_gate),
-                          ("Clear Board", self.clear_board), ("Truth Table", self.show_truth_table),
-                          ("Undo", self.undo), ("Redo", self.redo)):
+                          ("Manage Gates", self.manage_gates),
+                          ("Clear Board", self.clear_board), ("Truth Table", self.show_truth_table)):
             b = tk.Button(self.bar1, text=text, command=cmd, relief="flat", padx=9, pady=5)
             b.pack(side="left"); self.menu_buttons.append(b)
 
@@ -661,14 +727,28 @@ class App(tk.Tk):
 
         self.bar2 = tk.Frame(self); self.bar2.pack(fill="x")
         self.tool_buttons = {}
-        for key, label in (("select", "Select"), ("select_box", "Select Box"), ("pan", "Pan"),
-                           ("omni_eraser", "Omni-Eraser"), ("pen", "Pen"), ("text", "Text Box")):
-            b = tk.Button(self.bar2, text=label, command=lambda k=key: self.set_tool(k),
-                          relief="flat", padx=9, pady=5)
+        self.tool_icon_images = {}
+        tool_names = {"select": "Select", "input": "Input", "pan": "Pan",
+                      "omni_eraser": "Omni-Eraser", "pen": "Pen", "text": "Text Box"}
+        self.tool_names = tool_names
+        for key in ("select", "input", "pan", "omni_eraser", "pen", "text"):
+            icon_data = TOOL_ICON_PNG[("light", key)]
+            image = tk.PhotoImage(data=icon_data)
+            self.tool_icon_images[("light", key)] = image
+            b = tk.Button(self.bar2, image=image, text="", command=lambda k=key: self.set_tool(k),
+                          relief="flat", bd=0, padx=7, pady=5, width=38, height=34,
+                          takefocus=True)
             b.pack(side="left"); self.tool_buttons[key] = b
+            b.bind("<Enter>", lambda _e, k=key: self.status.configure(text=f"{tool_names[k]} tool"))
+            b.bind("<Leave>", lambda _e: self.status.configure(text=getattr(self, "_tool_hint", "")))
 
         self.rename_btn = tk.Button(self.bar2, text="Rename", command=self.rename_selected,
                                     relief="flat", padx=9, pady=5); self.rename_btn.pack(side="left")
+        self.rotate_btn = tk.Button(self.bar2, image=self._toolbar_icon("rotate"), command=self.rotate_selected,
+                                     relief="flat", bd=0, padx=5, pady=3, width=34, height=32)
+        self.rotate_btn.pack(side="left")
+        self.rotate_btn.bind("<Enter>", lambda _e: self.status.configure(text="Rotate selected component 90° clockwise (R)"))
+        self.rotate_btn.bind("<Leave>", lambda _e: self.status.configure(text=getattr(self, "_tool_hint", "")))
         self.bits_btn = tk.Button(self.bar2, text="Set Bits", command=self.set_bits_selected,
                                   relief="flat", padx=9, pady=5); self.bits_btn.pack(side="left")
         self.pen_color_btn = tk.Button(self.bar2, text="Ink: Auto", command=self.cycle_pen_color,
@@ -676,13 +756,18 @@ class App(tk.Tk):
         self.pen_color_btn.pack(side="left")
         self.sep2 = tk.Frame(self.bar2, width=1); self.sep2.pack(side="left", fill="y", padx=5, pady=4)
 
-        self.zoom_label = tk.Label(self.bar2, text="Zoom:"); self.zoom_label.pack(side="left", padx=(2, 2))
-        for label, cmd in ((" - ", lambda: self.zoom_center(1 / 1.15)),
-                           ("100%", self.reset_view),
-                           (" + ", lambda: self.zoom_center(1.15))):
-            b = tk.Button(self.bar2, text=label, command=cmd, relief="flat", padx=5, pady=5)
+        self.zoom_label = tk.Label(self.bar2, text=""); self.zoom_label.pack(side="left", padx=(2, 0))
+        self.zoom_icon_buttons = {}
+        for key, tip, cmd in (("zoom_out", "Zoom out", lambda: self.zoom_center(1 / 1.15)),
+                              ("zoom_reset", "Reset zoom", self.reset_view),
+                              ("zoom_in", "Zoom in", lambda: self.zoom_center(1.15))):
+            b = tk.Button(self.bar2, image=self._toolbar_icon(key), command=cmd,
+                          relief="flat", bd=0, padx=4, pady=3, width=34, height=32)
             b.pack(side="left")
-            if label == "100%": self.zoom_reset_btn = b
+            self.zoom_icon_buttons[key] = b
+            b.bind("<Enter>", lambda _e, label=tip: self.status.configure(text=label))
+            b.bind("<Leave>", lambda _e: self.status.configure(text=getattr(self, "_tool_hint", "")))
+            if key == "zoom_reset": self.zoom_reset_btn = b
 
         self.top_divider = tk.Frame(self, height=2); self.top_divider.pack(fill="x")
 
@@ -719,7 +804,8 @@ class App(tk.Tk):
             ("<Control-Y>", self.redo), ("<Control-c>", self.copy_selection),
             ("<Control-C>", self.copy_selection), ("<Control-v>", self.paste_selection),
             ("<Control-V>", self.paste_selection), ("<KeyPress-p>", self.toggle_signal_probe),
-            ("<KeyPress-P>", self.toggle_signal_probe), ("<F2>", lambda e: self.rename_selected()),
+            ("<KeyPress-P>", self.toggle_signal_probe), ("<KeyPress-r>", lambda e: self.rotate_selected()),
+            ("<KeyPress-R>", lambda e: self.rotate_selected()), ("<F2>", lambda e: self.rename_selected()),
             ("<KeyPress-space>", self._on_space_down),
             ("<KeyRelease-space>", self._on_space_up),
         ):
@@ -737,13 +823,25 @@ class App(tk.Tk):
             w.configure(bg=t["border"])
         self.status.configure(bg=t["panel_bg"])
         self.zoom_label.configure(bg=t["panel_bg"], fg=t["muted"])
-        for b in self.menu_buttons + [self.rename_btn, self.bits_btn, self.zoom_reset_btn]:
+        for b in self.menu_buttons + [self.rename_btn, self.bits_btn, self.rotate_btn,
+                                      *self.zoom_icon_buttons.values()]:
             b.configure(bg=t["btn_bg"], fg=t["text"],
                         activebackground=t["btn_active"], activeforeground=t["text"])
+        # Refresh every toolbar image when the theme changes; keep image references alive.
+        for key, b in self.toolbar_icon_buttons.items():
+            b.configure(image=self._toolbar_icon(key))
+        self.rotate_btn.configure(image=self._toolbar_icon("rotate"))
+        for key, b in getattr(self, "zoom_icon_buttons", {}).items():
+            b.configure(image=self._toolbar_icon(key))
         for key, b in self.tool_buttons.items():
             on_bg = t["btn_danger_on"] if key == "omni_eraser" else t["btn_on"]
-            b.configure(bg=on_bg if self.tool == key else t["btn_bg"], fg=t["text"],
-                        activebackground=t["btn_active"], activeforeground=t["text"])
+            icon_theme = "dark" if self.dark_mode else "light"
+            image = self.tool_icon_images.get((icon_theme, key))
+            if image is None:
+                image = tk.PhotoImage(data=TOOL_ICON_PNG[(icon_theme, key)])
+                self.tool_icon_images[(icon_theme, key)] = image
+            b.configure(image=image, bg=on_bg if self.tool == key else t["btn_bg"],
+                        activebackground=t["btn_active"])
         name, hexc = PEN_COLORS[self.pen_color_idx]
         self.pen_color_btn.configure(text=f"Ink: {name}", bg=t["btn_bg"],
                                      fg=hexc or t["text"], activebackground=t["btn_active"],
@@ -765,10 +863,11 @@ class App(tk.Tk):
         self.redraw()
 
     def _update_zoom_label(self):
-        self.zoom_reset_btn.configure(text=f"{round(self.zoom * 100)}%")
+        self.zoom_reset_btn.configure(image=self._toolbar_icon("zoom_reset"))
+        self.zoom_reset_btn.bind("<Enter>", lambda _e: self.status.configure(text=f"Reset zoom (currently {round(self.zoom * 100)}%)"))
 
     def _update_title(self):
-        self.title(f"Logic Gates v2 - {self.path or 'untitled'}")
+        self.title(f"Logic Gates - {self.path or 'untitled'}")
 
     def say(self, msg="", ok=False):
         self.status.config(text=msg, fg=self.theme["status_ok"] if ok else self.theme["status_err"])
@@ -827,7 +926,7 @@ class App(tk.Tk):
         self._space_down = False; self._pan_drag = None; self._restore_cursor()
 
     def _restore_cursor(self):
-        cursors = {"select": "crosshair" if self.placing else "", "select_box": "crosshair",
+        cursors = {"select": "crosshair" if self.placing else "", "input": "hand2",
                    "pan": "fleur", "omni_eraser": "crosshair", "pen": "pencil", "text": "xterm"}
         self.canvas.config(cursor=cursors[self.tool])
 
@@ -858,7 +957,7 @@ class App(tk.Tk):
         if not self._pan_drag: return
         self.pan_x = self._pan_drag["px"] + (e.x - self._pan_drag["sx"])
         self.pan_y = self._pan_drag["py"] + (e.y - self._pan_drag["sy"])
-        self.redraw()
+        self._request_redraw()
 
     def on_pan_release(self, _e=None):
         self._pan_drag = None
@@ -892,13 +991,14 @@ class App(tk.Tk):
         if tool != "select": self.arm(None); self._clear_selection()
         self._restore_cursor()
         hints = {
-            "select": "Select: click individual items; drag selected items to move them",
-            "select_box": "Select Box: drag to select multiple items; Shift-drag to add",
+            "select": "Select: click items to select them; drag selected items to move them; use output pins to wire",
+            "input": "Input: click switches to toggle them; hold and release buttons to activate them",
             "pan": "Pan: drag anywhere to move across the worktable (Esc exits)",
             "omni_eraser": "Omni-Eraser: click or drag across items to erase (Esc exits)",
             "pen": "Pen: drag to draw, right-click stroke to delete (Esc exits)",
             "text": "Text Box: click canvas to add comment (Esc exits)",
         }
+        self._tool_hint = hints[tool]
         self.say(hints[tool], ok=True); self._apply_theme()
 
     def cycle_pen_color(self):
@@ -964,6 +1064,101 @@ class App(tk.Tk):
         self._save_library(); self.refresh_palette()
         self.say(f"'{name.strip()}' added to the picker", ok=True)
 
+    def rotate_selected(self):
+        nodes = [self.circuit.nodes[i] for i in self.selected_nodes if i in self.circuit.nodes]
+        if not nodes: return
+        self._begin_history()
+        for node in nodes:
+            x, y = self.layout[node.id]; old_w, old_h = node_size(node)
+            node.orientation = (getattr(node, "orientation", 0) + 90) % 360
+            new_w, new_h = node_size(node)
+            nx, ny = x + (old_w - new_w) / 2, y + (old_h - new_h) / 2
+            self.layout[node.id] = list(self._snap(nx, ny)) if self.snap_enabled else [nx, ny]
+        self.wire_paths.clear()
+        if hasattr(self, "_route_cache"): self._route_cache.clear()
+        self._commit_history(); self.redraw()
+        self.say(f"Rotated {len(nodes)} component(s) 90° clockwise.", ok=True)
+
+    def _rotate_one(self, node):
+        self._clear_selection(); self.selected_nodes.add(node.id)
+        self.rotate_selected()
+
+    def manage_gates(self):
+        if not self.library.defs:
+            messagebox.showinfo("Manage Custom Gates", "No saved custom gates to manage.", parent=self)
+            return
+        win = tk.Toplevel(self); win.title("Manage Custom Gates")
+        win.transient(self); win.resizable(False, False); win.configure(bg=self.theme["panel_bg"])
+        t = self.theme
+        left = tk.Frame(win, bg=t["panel_bg"]); left.pack(side="left", padx=12, pady=12)
+        right = tk.Frame(win, bg=t["panel_bg"]); right.pack(side="left", padx=(0, 12), pady=12)
+        tk.Label(left, text="Saved gates", bg=t["panel_bg"], fg=t["text"]).pack(anchor="w")
+        lb = tk.Listbox(left, width=24, height=10, exportselection=False,
+                        bg=t["entry_bg"], fg=t["text"], selectbackground=t["tree_sel"])
+        lb.pack()
+        tk.Label(right, text="Name", bg=t["panel_bg"], fg=t["text"]).pack(anchor="w")
+        name_var = tk.StringVar(); name_entry = tk.Entry(right, textvariable=name_var, width=25)
+        name_entry.pack(anchor="w", pady=(2, 8))
+        tk.Label(right, text="Category", bg=t["panel_bg"], fg=t["text"]).pack(anchor="w")
+        cat_var = tk.StringVar(); cat_entry = tk.Entry(right, textvariable=cat_var, width=25)
+        cat_entry.pack(anchor="w", pady=(2, 8))
+        names = []
+        def refresh(selected=None):
+            nonlocal names
+            names = sorted(self.library.defs, key=str.casefold)
+            lb.delete(0, "end")
+            for name in names: lb.insert("end", name)
+            if selected in names:
+                idx = names.index(selected); lb.selection_set(idx); lb.activate(idx); load()
+        def current():
+            sel = lb.curselection()
+            return names[sel[0]] if sel else None
+        def load(_event=None):
+            key = current()
+            if key:
+                name_var.set(key); cat_var.set(self.library.defs[key].get("category", "Custom"))
+        def save_edit():
+            old = current()
+            if not old: return
+            new = name_var.get().strip(); category = cat_var.get().strip() or "Custom"
+            if not new:
+                messagebox.showerror("Manage Custom Gates", "Name cannot be empty.", parent=win); return
+            if new.casefold() != old.casefold() and (new.casefold() in {k.casefold() for k in self.library.defs} or
+                    new.upper() in __import__("logic").NODE_TYPES):
+                messagebox.showerror("Manage Custom Gates", "That component name is already in use.", parent=win); return
+            definition = self.library.defs.pop(old)
+            definition["name"] = new; definition["category"] = category
+            self.library.defs[new] = definition
+            for node in self.circuit.nodes.values():
+                if isinstance(node, CustomGate) and node.kind == old:
+                    node.kind = new
+                    node.sub, _ = Circuit.from_dict(definition["circuit"], self.library)
+                    node.in_nodes = [node.sub.nodes[i] for i in definition["input_ids"]]
+                    node.out_nodes = [node.sub.nodes[i] for i in definition["output_ids"]]
+                    node.input_names = [n.name for n in node.in_nodes]
+                    node.output_names = [n.name for n in node.out_nodes]
+            self._save_library(); self.refresh_palette(); self.redraw(); refresh(new)
+            self.say(f"Updated custom gate '{new}'.", ok=True)
+        def delete_gate():
+            key = current()
+            if not key: return
+            instances = [n for n in self.circuit.nodes.values() if isinstance(n, CustomGate) and n.kind == key]
+            msg = f"Delete '{key}' from components.json?"
+            if instances: msg += f"\n\nAlso remove {len(instances)} instance(s) from this board?"
+            if not messagebox.askyesno("Delete Custom Gate", msg, parent=win): return
+            for node in instances:
+                self.circuit.remove(node); self.layout.pop(node.id, None)
+            del self.library.defs[key]
+            self._save_library(); self.refresh_palette(); self._clear_selection(); self.redraw(); refresh()
+            self.say(f"Deleted custom gate '{key}'.", ok=True)
+        lb.bind("<<ListboxSelect>>", load)
+        buttons = tk.Frame(right, bg=t["panel_bg"]); buttons.pack(anchor="w", pady=8)
+        tk.Button(buttons, text="Save Changes", command=save_edit).pack(side="left", padx=(0, 4))
+        tk.Button(buttons, text="Delete", command=delete_gate).pack(side="left", padx=4)
+        tk.Button(right, text="Close", command=win.destroy).pack(anchor="e")
+        refresh(names[0] if names else None); win.grab_set()
+        _center(win, self)
+
     def clear_board(self):
         if not (self.circuit.nodes or self.strokes or self.comments): return
         if not messagebox.askokcancel("Clear Board", "Remove everything from the board?"): return
@@ -988,7 +1183,8 @@ class App(tk.Tk):
             ("5", "NOR gate"), ("6", "XOR gate"), ("7", "XNOR gate"), ("8", "Switch input"),
             ("9", "Button input"), ("0", "Lamp output"), ("Shift + 0", "7-Segment display"),
             ("Delete / Backspace", "Delete selected items or wires"), ("Ctrl + A", "Select all"),
-            ("F2", "Rename selected component"), ("Ctrl + Z / Ctrl + Y", "Undo / Redo"),
+            ("F2", "Rename selected component"), ("R", "Rotate selected component 90° clockwise"),
+            ("Ctrl + Z / Ctrl + Y", "Undo / Redo"),
             ("Ctrl + C / Ctrl + V", "Copy / Paste selection"),
             ("P", "Toggle a probe on the selected wire"),
             ("Ctrl + click wire", "Start a branch from an existing wire"),
@@ -1283,6 +1479,7 @@ class App(tk.Tk):
                 if abs(px - wx) <= hit and abs(py - wy) <= hit: return ("in", node, slot)
         return None
 
+    @_cached_frame
     def wire_at(self, wx, wy, tol=8):
         wtol = tol / self.zoom
         for dst in reversed(list(self.circuit.nodes.values())):
@@ -1317,6 +1514,7 @@ class App(tk.Tk):
         nx, ny = self.layout[node.id]; x0, y0, x1, y1 = node_box(node)
         return (nx + x0, ny + y0, nx + x1, ny + y1)
 
+    @_cached_frame
     def _items_in_box(self, x0, y0, x1, y1):
         rect = (x0, y0, x1, y1)
         nodes = {n.id for n in self.circuit.nodes.values()
@@ -1523,8 +1721,7 @@ class App(tk.Tk):
 
     def _waypoints_on_frame(self, wps):
         """Drop waypoints that sit on/inside any node body (they hug the frame)."""
-        rects = [self._node_rect(n) for n in self.circuit.nodes.values()
-                 if n.id in self.layout]
+        rects, _ = self._obstacles()
         clean = []
         for wp in wps:
             x, y = wp
@@ -1559,17 +1756,12 @@ class App(tk.Tk):
 
     def _auto_route(self, a, b):
         """Route output port `a` to input port `b` with one-cell clearance."""
-        obstacles = []
-        for node in self.circuit.nodes.values():
-            if node.id not in self.layout:
-                continue
-            obstacles.append(self._node_rect(node))
+        obstacles, ob_key = self._obstacles()
 
         # Leave/enter each port perpendicular to the part, one grid cell out.
         a_stub = [a[0] + GRID_SIZE, a[1]]
         b_stub = [b[0] - GRID_SIZE, b[1]]
 
-        ob_key = tuple(sorted(tuple(round(v, 2) for v in r) for r in obstacles))
         key = (tuple(round(v, 2) for v in a), tuple(round(v, 2) for v in b), ob_key)
         cached = self._route_cache.get(key)
         if cached is not None:
@@ -1585,7 +1777,38 @@ class App(tk.Tk):
         self._route_cache[key] = tuple(tuple(pt) for pt in full)
         return full
 
+    @contextlib.contextmanager
+    def _frame_cache(self):
+        """Compute obstacles and wire paths once while no geometry changes."""
+        if self._frame is not None:
+            yield
+            return
+        self._frame = {"obstacles": None, "wires": {}}
+        try:
+            yield
+        finally:
+            self._frame = None
+
+    def _obstacles(self):
+        """(node rects, hashable key for the route cache)."""
+        if self._frame and self._frame["obstacles"]:
+            return self._frame["obstacles"]
+        rects = [self._node_rect(n) for n in self.circuit.nodes.values()
+                 if n.id in self.layout]
+        result = rects, tuple(sorted(tuple(round(v, 2) for v in r) for r in rects))
+        if self._frame is not None:
+            self._frame["obstacles"] = result
+        return result
+
     def _wire_points(self, dst, slot):
+        if self._frame is None:
+            return self._compute_wire_points(dst, slot)
+        wires, key = self._frame["wires"], (dst.id, slot)
+        if key not in wires:
+            wires[key] = self._compute_wire_points(dst, slot)
+        return wires[key]
+
+    def _compute_wire_points(self, dst, slot):
         src = dst.inputs[slot]
         if not src:
             return []
@@ -1647,10 +1870,10 @@ class App(tk.Tk):
 
     def on_hover(self, e):
         if self.tool == "omni_eraser" and not self.drag and not self._pan_drag:
-            self._eraser_pos = self.s2w(e.x, e.y); self.redraw(); return
+            self._eraser_pos = self.s2w(e.x, e.y); self._request_redraw(); return
         if not self.wire_draft: return
         wx, wy = self.s2w(e.x, e.y)
-        self.wire_draft["pos"] = self._wire_cursor(wx, wy); self.redraw()
+        self.wire_draft["pos"] = self._wire_cursor(wx, wy); self._request_redraw()
 
     def on_press(self, e):
         if self.tool == "pan" or self._space_down: self.on_pan_press(e); return
@@ -1664,6 +1887,18 @@ class App(tk.Tk):
         if self.tool == "omni_eraser":
             self.drag = {"mode": "eraser", "last": (wx, wy)}
             self._erase_at_point(wx, wy); self.redraw(); return
+
+        # --- input tool: operate input components without selecting/moving them ---
+        if self.tool == "input":
+            node = self.node_at(wx, wy) or self.node_label_at(wx, wy)
+            if isinstance(node, ButtonSwitch):
+                node.state = True
+                self.drag = {"mode": "button", "node": node}
+                self.redraw(); return
+            if isinstance(node, Switch):
+                node.toggle(); self._commit_history(); self.redraw(); return
+            self.say("Input: click a switch or button to change its state")
+            return
 
         # --- select tool ---
         if self.placing:
@@ -1700,11 +1935,6 @@ class App(tk.Tk):
 
         node = self.node_at(wx, wy) or self.node_label_at(wx, wy)
         if node:
-            if isinstance(node, Switch) and not isinstance(node, ButtonSwitch):
-                node.toggle(); self._commit_history(); self.redraw(); return
-            if isinstance(node, ButtonSwitch):
-                node.state = True; self.drag = {"mode": "button", "node": node}
-                self.redraw(); return
             if shift:
                 (self.selected_nodes.discard(node.id) if node.id in self.selected_nodes
                  else self.selected_nodes.add(node.id))
@@ -1762,18 +1992,18 @@ class App(tk.Tk):
         if d:
             m = d["mode"]
             if m == "pen":
-                d["points"].append([wx, wy]); self.redraw(); return
+                d["points"].append([wx, wy]); self._request_redraw(); return
             if m == "move_group":
-                d["moved"] = True; self._apply_group_move(d, wx, wy); self.redraw(); return
+                d["moved"] = True; self._apply_group_move(d, wx, wy); self._request_redraw(); return
             if m == "select_box":
-                d["end"] = (wx, wy); d["moved"] = True; self.redraw(); return
+                d["end"] = (wx, wy); d["moved"] = True; self._request_redraw(); return
             if m == "eraser":
                 self._erase_along_segment(d["last"], (wx, wy)); d["last"] = (wx, wy)
-                self.redraw(); return
+                self._request_redraw(); return
             if m == "button": return
         if self.wire_draft: return
         if self.tool == "omni_eraser":
-            self._eraser_pos = (wx, wy); self.redraw()
+            self._eraser_pos = (wx, wy); self._request_redraw()
 
     def on_release(self, e):
         if self._pan_drag: self.on_pan_release(e); return
@@ -1838,6 +2068,7 @@ class App(tk.Tk):
         node = self.node_at(wx, wy) or self.node_label_at(wx, wy)
         if node:
             self._clear_selection(); self.selected_nodes.add(node.id)
+            menu.add_command(label="Rotate 90° clockwise", command=lambda: self._rotate_one(node))
             menu.add_command(label="Rename", command=lambda: self.rename(node))
             if isinstance(node, ParametricGate):
                 menu.add_command(label=f"Set Bits ({node.bits}-bit)...",
@@ -1884,11 +2115,26 @@ class App(tk.Tk):
 
     # ---- drawing -----------------------------------------------------
 
+    def _request_redraw(self):
+        """Merge bursts of mouse events into one redraw."""
+        if not self._redraw_pending:
+            self._redraw_pending = True
+            self.after_idle(self._run_pending_redraw)
+
+    def _run_pending_redraw(self):
+        self._redraw_pending = False
+        self.redraw()
+
+    @_cached_frame
     def redraw(self):
         c = self.canvas
         c.delete("all")
         self._draw_grid()
         for s in self.strokes: self._draw_stroke(s)
+        # Render the in-progress pen stroke as it is being drawn, rather than
+        # waiting until mouse release to add it to the saved stroke list.
+        if self.drag and self.drag.get("mode") == "pen":
+            self._draw_stroke(self.drag)
         values = self.circuit.evaluate_all()
         for dst in self.circuit.nodes.values():
             for slot, src in enumerate(dst.inputs):
@@ -2021,17 +2267,36 @@ class App(tk.Tk):
 
     def _draw_node(self, node, selected, values):
         x, y = self.layout[node.id]
+        w, h = base_node_size(node); rw, rh = node_size(node)
+        bx, by = x + (rw - w) / 2, y + (rh - h) / 2
+        angle = getattr(node, "orientation", 0) % 360
+        # Canvas ids are sequential, so two markers bracket this node's items.
+        start = self.canvas.create_line(0, 0, 0, 0) if angle else None
         k = style(node)
-        if k == "gate":      self._draw_gate(node, x, y, selected)
-        elif k == "switch":  self._draw_switch(node, x, y, selected)
-        elif k == "button":  self._draw_button(node, x, y, selected)
-        elif k == "lamp":    self._draw_lamp(node, x, y, selected, values)
-        elif k == "sevenseg":self._draw_sevenseg(node, x, y, selected, values)
-        else:                self._draw_ic(node, x, y, selected, values)
+        if k == "gate":      self._draw_gate(node, bx, by, selected)
+        elif k == "switch":  self._draw_switch(node, bx, by, selected)
+        elif k == "button":  self._draw_button(node, bx, by, selected)
+        elif k == "lamp":    self._draw_lamp(node, bx, by, selected, values)
+        elif k == "sevenseg":self._draw_sevenseg(node, bx, by, selected, values)
+        else:                self._draw_ic(node, bx, by, selected, values)
+        if angle:
+            end = self.canvas.create_line(0, 0, 0, 0)
+            cx, cy = self.w2s(x + rw / 2, y + rh / 2)
+            for item in range(start + 1, end):
+                coords = self.canvas.coords(item); out = []
+                for px, py in zip(coords[::2], coords[1::2]):
+                    dx, dy = px - cx, py - cy
+                    if angle == 90: nx, ny = -dy, dx
+                    elif angle == 180: nx, ny = -dx, -dy
+                    else: nx, ny = dy, -dx
+                    out.extend((cx + nx, cy + ny))
+                if out: self.canvas.coords(item, *out)
+                if self.canvas.type(item) == "text":
+                    self.canvas.itemconfigure(item, angle=(angle + float(self.canvas.itemcget(item, "angle") or 0)) % 360)
+            self.canvas.delete(start, end)
         self._draw_pin_dots(node, values)
-        w = node_size(node)[0]; cx = x + w / 2; ly = y + label_y(node)
-        self.canvas.create_text(*self.w2s(cx, ly), text=node.name, fill=self.theme["text"],
-                                font=self._font(11), anchor="n")
+        self.canvas.create_text(*self.w2s(x + rw / 2, y + rh + 10), text=node.name,
+                                fill=self.theme["text"], font=self._font(11), anchor="n")
 
     def _draw_pin_dots(self, node, values):
         t = self.theme; r = max(2, 3 * self.zoom)
@@ -2093,7 +2358,7 @@ class App(tk.Tk):
                                     font=self._font(8), anchor="e")
 
     def _draw_switch(self, node, x, y, selected):
-        t = self.theme; w, h = SWITCH_SIZE; on = node.state
+        t = self.theme; w, h = base_node_size(node); on = node.state
         self._rect(x, y, w, h, t["switch_on"] if on else t["switch_off"],
                    t["wire_sel"] if selected else t["border"])
         self.canvas.create_text(*self.w2s(x + w / 2, y + h / 2), text="1" if on else "0",
@@ -2101,7 +2366,7 @@ class App(tk.Tk):
                                 font=self._font(14, "bold"))
 
     def _draw_button(self, node, x, y, selected):
-        t = self.theme; w, h = BUTTON_SIZE; on = node.state
+        t = self.theme; w, h = base_node_size(node); on = node.state
         self._rect(x, y, w, h, t["switch_on"] if on else t["switch_off"],
                    t["wire_sel"] if selected else t["border"])
         self.canvas.create_text(*self.w2s(x + w / 2, y + h / 2), text="PUSH",
@@ -2109,7 +2374,7 @@ class App(tk.Tk):
                                 font=self._font(10, "bold"))
 
     def _draw_lamp(self, node, x, y, selected, values):
-        t = self.theme; w, h = LAMP_SIZE
+        t = self.theme; w, h = base_node_size(node)
         on = node.id in values and values[node.id][0]
         cx, cy = self.w2s(x + w / 2, y + h / 2); r = w / 2 * self.zoom
         self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r,
@@ -2118,7 +2383,7 @@ class App(tk.Tk):
                                 width=self._lw(2))
 
     def _draw_sevenseg(self, node, x, y, selected, values):
-        t = self.theme; w, h = SEVENSEG_SIZE
+        t = self.theme; w, h = base_node_size(node)
         self._rect(x, y, w, h, t["seg_box"], t["wire_sel"] if selected else t["border"])
         sx0, sy0 = x + 20, y + 12
         self._rect(sx0, sy0, 80, 136, t["seg_screen"], t["seg_screen"])
