@@ -13,6 +13,8 @@ BUILTIN_CATEGORIES = [
     ("Adders", ["HALF ADDER", "FULL ADDER"]),
     ("Encoding", ["ENCODER", "DECODER"]),
     ("Multiplexing", ["MUX", "DEMUX"]),
+    ("Sequential", ["CLOCK", "SIGNAL GEN", "BUFFER", "REGISTER"]),
+    ("Flip-Flops", ["SR LATCH", "D LATCH", "SR FF", "D FF", "JK FF", "T FF"]),
     ("Input / Output", ["SWITCH", "BUTTON", "LAMP", "7-SEGMENT"]),
 ]
 
@@ -21,6 +23,7 @@ class base_gate():
     kind = "BASE"
     max_inputs = 2
     n_outputs = 1          # output pins that can be wired to something
+    is_sequential = False
 
     def __init__(self, name):
         self.name = name
@@ -282,6 +285,371 @@ class Demux(ParametricGate):
         return [d and k == index for k in range(2 ** self.bits)]
 
 
+# ------------------------------------------------ sequential circuits
+
+MIN_FREQ_HZ = 0.05
+MAX_FREQ_HZ = 100.0
+
+
+def _clamp_freq(freq):
+    val = float(freq)
+    if val != val or not (MIN_FREQ_HZ <= val <= MAX_FREQ_HZ):
+        raise ValueError(f"Frequency must be between {MIN_FREQ_HZ} and {MAX_FREQ_HZ} Hz")
+    return val
+
+
+def _clean_pattern(pattern):
+    cleaned = "".join(ch for ch in str(pattern) if ch not in " \t\n\r_,")
+    if not cleaned:
+        raise ValueError("Bit pattern cannot be empty")
+    if any(ch not in "01" for ch in cleaned):
+        raise ValueError("Bit pattern can only contain 0 and 1")
+    return cleaned
+
+
+class SequentialGate(base_gate):
+    """Base class for stateful nodes whose outputs depend on stored state.
+
+    Because `evaluate_all` returns stored state instead of recursing into
+    inputs, sequential nodes break combinational feedback loops safely.
+    """
+    is_sequential = True
+
+    def output_state(self):
+        raise NotImplementedError("Subclasses should implement this method.")
+
+    def evaluate_all(self, memo=None):
+        memo = {} if memo is None else memo
+        if id(self) in memo:
+            return memo[id(self)]
+        result = self.output_state()
+        memo[id(self)] = result
+        return result
+
+    def reset(self):
+        pass
+
+    def sample_cycle(self, values):
+        pass
+
+    def commit_cycle(self):
+        return False
+
+    def sample_settle(self, values):
+        pass
+
+    def commit_settle(self):
+        return False
+
+
+class ClockGate(SequentialGate):
+    """Square-wave clock generator with adjustable frequency in Hz."""
+    kind = "CLOCK"
+    max_inputs = 0
+    n_outputs = 1
+
+    def __init__(self, name, frequency=1.0):
+        super().__init__(name)
+        self.frequency = _clamp_freq(frequency)
+        self.state = False
+
+    def half_period(self):
+        return 1.0 / (2.0 * self.frequency)
+
+    def set_frequency(self, frequency):
+        self.frequency = _clamp_freq(frequency)
+
+    def toggle(self):
+        self.state = not self.state
+
+    def reset(self):
+        self.state = False
+
+    def output_state(self):
+        return [bool(self.state)]
+
+
+class SignalGenGate(SequentialGate):
+    """Binary signal generator outputting a configurable bit sequence at a given Hz."""
+    kind = "SIGNAL GEN"
+    max_inputs = 0
+    n_outputs = 1
+
+    def __init__(self, name, pattern="1010", frequency=1.0, loop=True):
+        super().__init__(name)
+        self.pattern = _clean_pattern(pattern)
+        self.frequency = _clamp_freq(frequency)
+        self.loop = bool(loop)
+        self.index = 0
+        self.done = False
+        self.state = self.pattern[0] == "1"
+
+    def period(self):
+        return 1.0 / self.frequency
+
+    def set_config(self, pattern, frequency, loop=True):
+        self.pattern = _clean_pattern(pattern)
+        self.frequency = _clamp_freq(frequency)
+        self.loop = bool(loop)
+        self.reset()
+
+    def step(self):
+        if self.done:
+            self.state = False
+            return False
+        prev = self.state
+        nxt = self.index + 1
+        if nxt >= len(self.pattern):
+            if self.loop:
+                self.index = 0
+                self.state = self.pattern[0] == "1"
+            else:
+                self.done = True
+                self.state = False
+        else:
+            self.index = nxt
+            self.state = self.pattern[self.index] == "1"
+        return self.state != prev
+
+    def reset(self):
+        self.index = 0
+        self.done = False
+        self.state = self.pattern[0] == "1"
+
+    def output_state(self):
+        return [bool(self.state)]
+
+
+class BufferGate(ParametricGate, SequentialGate):
+    """Next-cycle buffer/register (1-8 bits).
+
+    Captures D inputs on each cycle tick (Step button or Run cycle rate) and
+    presents them on Q during the next cycle.
+    """
+    kind = "BUFFER"
+    min_bits, max_bits, default_bits = 1, 8, 1
+    bits_label = "Width (bits)"
+    _pin_aliases = {"D": "D0", "D0": "D", "Q": "Q0", "Q0": "Q"}
+
+    def __init__(self, name, bits=None):
+        self.state = []
+        self._pending = None
+        super().__init__(name, bits)
+
+    def pins(self, n):
+        if n == 1:
+            return ("D",), ("Q",)
+        return [f"D{i}" for i in range(n)], [f"Q{i}" for i in range(n)]
+
+    def configure(self, bits):
+        super().configure(bits)
+        old = list(getattr(self, "state", []))
+        self.state = [old[i] if i < len(old) else False for i in range(bits)]
+        self._pending = None
+
+    def output_state(self):
+        return list(self.state)
+
+    def sample_cycle(self, values):
+        self._pending = [bool(v) for v in values]
+
+    def commit_cycle(self):
+        if self._pending is None:
+            return False
+        changed = self._pending != self.state
+        self.state = self._pending
+        self._pending = None
+        return changed
+
+    def reset(self):
+        self.state = [False] * self.bits
+        self._pending = None
+
+
+class RegisterGate(ParametricGate, SequentialGate):
+    """Edge-triggered register (1-8 bits) with rising-edge CLK and async RST."""
+    kind = "REGISTER"
+    min_bits, max_bits, default_bits = 1, 8, 1
+    bits_label = "Width (bits)"
+    _pin_aliases = {"D": "D0", "D0": "D", "Q": "Q0", "Q0": "Q"}
+
+    def __init__(self, name, bits=None):
+        self.state = []
+        self.prev_clk = False
+        self._pending = None
+        super().__init__(name, bits)
+
+    def pins(self, n):
+        if n == 1:
+            return ("D", "CLK", "RST"), ("Q",)
+        return [f"D{i}" for i in range(n)] + ["CLK", "RST"], [f"Q{i}" for i in range(n)]
+
+    def configure(self, bits):
+        super().configure(bits)
+        old = list(getattr(self, "state", []))
+        self.state = [old[i] if i < len(old) else False for i in range(bits)]
+        self._pending = None
+
+    def output_state(self):
+        return list(self.state)
+
+    def sample_settle(self, values):
+        n = self.bits
+        d_vals = [bool(v) for v in values[:n]]
+        clk = bool(values[n])
+        rst = bool(values[n + 1])
+        if rst:
+            new_state = [False] * n
+        elif clk and not self.prev_clk:
+            new_state = d_vals
+        else:
+            new_state = list(self.state)
+        self._pending = (new_state, clk)
+
+    def commit_settle(self):
+        if self._pending is None:
+            return False
+        new_state, clk = self._pending
+        self._pending = None
+        self.prev_clk = clk
+        changed = new_state != self.state
+        self.state = new_state
+        return changed
+
+    def reset(self):
+        self.state = [False] * self.bits
+        self.prev_clk = False
+        self._pending = None
+
+
+class _FlipFlop(SequentialGate):
+    """Shared base for latches and flip-flops with Q and ~Q outputs."""
+    output_names = ("Q", "~Q")
+    n_outputs = 2
+    edge_triggered = True
+
+    def __init__(self, name):
+        self.max_inputs = len(self.input_names)
+        super().__init__(name)
+        self.q = False
+        self.q_bar = True
+        self.prev_clk = False
+        self._pending = None
+
+    def output_state(self):
+        return [bool(self.q), bool(self.q_bar)]
+
+    def _next_pair(self, values):
+        raise NotImplementedError("Subclasses should implement this method.")
+
+    def sample_settle(self, values):
+        self._pending = self._next_pair(values)
+
+    def commit_settle(self):
+        if self._pending is None:
+            return False
+        nq, nqb, clk = self._pending
+        self._pending = None
+        self.prev_clk = clk
+        changed = (nq != self.q) or (nqb != self.q_bar)
+        self.q, self.q_bar = nq, nqb
+        return changed
+
+    def reset(self):
+        self.q = False
+        self.q_bar = True
+        self.prev_clk = False
+        self._pending = None
+
+
+class SRLatch(_FlipFlop):
+    """Level-sensitive SR latch (NOR behavior: S=R=1 drives both outputs 0)."""
+    kind = "SR LATCH"
+    input_names = ("S", "R")
+    edge_triggered = False
+
+    def _next_pair(self, values):
+        s, r = bool(values[0]), bool(values[1])
+        if s and r:
+            return False, False, False
+        if s:
+            return True, False, False
+        if r:
+            return False, True, False
+        return self.q, self.q_bar, False
+
+
+class DLatch(_FlipFlop):
+    """Gated D latch: transparent when EN=1, holds when EN=0."""
+    kind = "D LATCH"
+    input_names = ("D", "EN")
+    edge_triggered = False
+
+    def _next_pair(self, values):
+        d, en = bool(values[0]), bool(values[1])
+        if en:
+            return d, not d, False
+        return self.q, self.q_bar, False
+
+
+class SRFlipFlop(_FlipFlop):
+    """Positive-edge-triggered SR flip-flop."""
+    kind = "SR FF"
+    input_names = ("S", "CLK", "R")
+
+    def _next_pair(self, values):
+        s, clk, r = bool(values[0]), bool(values[1]), bool(values[2])
+        if clk and not self.prev_clk:
+            if s and r:
+                return False, False, clk
+            if s:
+                return True, False, clk
+            if r:
+                return False, True, clk
+        return self.q, self.q_bar, clk
+
+
+class DFlipFlop(_FlipFlop):
+    """Positive-edge-triggered D flip-flop."""
+    kind = "D FF"
+    input_names = ("D", "CLK")
+
+    def _next_pair(self, values):
+        d, clk = bool(values[0]), bool(values[1])
+        if clk and not self.prev_clk:
+            return d, not d, clk
+        return self.q, self.q_bar, clk
+
+
+class JKFlipFlop(_FlipFlop):
+    """Positive-edge-triggered JK flip-flop (J=K=1 toggles)."""
+    kind = "JK FF"
+    input_names = ("J", "CLK", "K")
+
+    def _next_pair(self, values):
+        j, clk, k = bool(values[0]), bool(values[1]), bool(values[2])
+        if clk and not self.prev_clk:
+            if j and k:
+                return not self.q, self.q, clk
+            if j:
+                return True, False, clk
+            if k:
+                return False, True, clk
+        return self.q, self.q_bar, clk
+
+
+class TFlipFlop(_FlipFlop):
+    """Positive-edge-triggered T (toggle) flip-flop."""
+    kind = "T FF"
+    input_names = ("T", "CLK")
+
+    def _next_pair(self, values):
+        t, clk = bool(values[0]), bool(values[1])
+        if clk and not self.prev_clk and t:
+            return not self.q, self.q, clk
+        return self.q, self.q_bar, clk
+
+
 # ------------------------------------------------- sources and sinks
 
 class Switch(base_gate):
@@ -327,10 +695,15 @@ class SevenSegment(base_gate):
 
 
 GATE_TYPES = [AndGate, OrGate, NotGate, NandGate, NorGate, XorGate, XnorGate]
+SEQUENTIAL_TYPES = [
+    ClockGate, SignalGenGate, BufferGate, RegisterGate,
+    SRLatch, DLatch, SRFlipFlop, DFlipFlop, JKFlipFlop, TFlipFlop,
+]
 NODE_TYPES = {
     cls.kind: cls
     for cls in GATE_TYPES + [
         HalfAdder, FullAdder, Decoder, Encoder, Mux, Demux,
+    ] + SEQUENTIAL_TYPES + [
         Switch, ButtonSwitch, Lamp, SevenSegment,
     ]
 }
@@ -464,6 +837,16 @@ class Circuit:
                 "DECODER": "DEC",
                 "MUX": "MUX",
                 "DEMUX": "DEMUX",
+                "CLOCK": "CLK",
+                "SIGNAL GEN": "GEN",
+                "BUFFER": "BUF",
+                "REGISTER": "REG",
+                "SR LATCH": "SRL",
+                "D LATCH": "DL",
+                "SR FF": "SRFF",
+                "D FF": "DFF",
+                "JK FF": "JKFF",
+                "T FF": "TFF",
             }.get(kind, kind)
         )
         if kind in NODE_TYPES:
@@ -490,7 +873,7 @@ class Circuit:
     def connect(self, src, dst, slot, pin=0):
         if not 0 <= pin < src.n_outputs:
             raise ValueError(f"{src.name} has no output pin {pin}")
-        if src is dst or self._depends_on(src, dst):
+        if not dst.is_sequential and (src is dst or self._depends_on(src, dst)):
             raise ValueError("That wire would create a feedback loop")
         dst.add_input(src, slot, pin)
 
@@ -530,13 +913,21 @@ class Circuit:
         dst.remove_input(slot)
 
     def _depends_on(self, node, target):
+        # Sequential nodes break combinational cycles (outputs depend on stored state).
+        if node.is_sequential:
+            return False
         # Visit each node once: shared sources made the recursive walk exponential.
         seen, stack = set(), [node]
         while stack:
-            for src in stack.pop().inputs:
+            curr = stack.pop()
+            if curr.is_sequential:
+                continue
+            for src in curr.inputs:
+                if src is None or src.is_sequential:
+                    continue
                 if src is target:
                     return True
-                if src and src not in seen:
+                if src not in seen:
                     seen.add(src)
                     stack.append(src)
         return False
@@ -582,6 +973,95 @@ class Circuit:
         memo = {}
         return {n.id: n.evaluate_all(memo) for n in self.nodes.values()}
 
+    def settle(self, max_iters=32):
+        """Propagate combinational changes into latches, registers, and flip-flops.
+
+        Uses two-phase sampling/committing per delta cycle so simultaneously
+        clocked elements never race, while ripple-clocked chains settle cleanly.
+        """
+        any_changed = False
+        nodes = [n for n in self.nodes.values() if isinstance(n, (_FlipFlop, RegisterGate))]
+        if not nodes:
+            return False
+        for _ in range(max_iters):
+            memo = {}
+            for node in nodes:
+                vals = [src.evaluate_all(memo)[pin] if src else False
+                        for src, pin in zip(node.inputs, node.input_pins)]
+                node.sample_settle(vals)
+            changed = False
+            for node in nodes:
+                if node.commit_settle():
+                    changed = True
+            if changed:
+                any_changed = True
+            else:
+                break
+        return any_changed
+
+    def step_buffers(self):
+        """Advance all next-cycle BufferGate nodes by one cycle, then settle."""
+        buffers = [n for n in self.nodes.values() if isinstance(n, BufferGate)]
+        changed = False
+        if buffers:
+            memo = {}
+            for buf in buffers:
+                vals = [src.evaluate_all(memo)[pin] if src else False
+                        for src, pin in zip(buf.inputs, buf.input_pins)]
+                buf.sample_cycle(vals)
+            for buf in buffers:
+                if buf.commit_cycle():
+                    changed = True
+        if self.settle():
+            changed = True
+        return changed
+
+    def step_all(self):
+        """Advance clocks, signal generators, and next-cycle buffers by one step."""
+        buffers = [n for n in self.nodes.values() if isinstance(n, BufferGate)]
+        clocks = [n for n in self.nodes.values() if isinstance(n, ClockGate)]
+        siggens = [n for n in self.nodes.values() if isinstance(n, SignalGenGate)]
+        changed = False
+        if buffers:
+            memo = {}
+            for buf in buffers:
+                vals = [src.evaluate_all(memo)[pin] if src else False
+                        for src, pin in zip(buf.inputs, buf.input_pins)]
+                buf.sample_cycle(vals)
+        for clk in clocks:
+            clk.toggle()
+            changed = True
+        for gen in siggens:
+            if gen.step():
+                changed = True
+        for buf in buffers:
+            if buf.commit_cycle():
+                changed = True
+        if self.settle():
+            changed = True
+        return changed
+
+    def reset_state(self):
+        """Reset every sequential element to its initial state without spurious edges."""
+        for n in self.nodes.values():
+            if isinstance(n, SequentialGate):
+                n.reset()
+        # Sync prev_clk on edge-triggered nodes to initial clock line levels so
+        # chains fed by ~Q (like ripple counters) start cleanly at 0.
+        memo = {}
+        for n in self.nodes.values():
+            if isinstance(n, RegisterGate):
+                clk_src, clk_pin = n.inputs[n.bits], n.input_pins[n.bits]
+                n.prev_clk = bool(clk_src.evaluate_all(memo)[clk_pin]) if clk_src else False
+            elif isinstance(n, _FlipFlop) and n.edge_triggered and "CLK" in n.input_names:
+                ci = n.input_names.index("CLK")
+                clk_src, clk_pin = n.inputs[ci], n.input_pins[ci]
+                n.prev_clk = bool(clk_src.evaluate_all(memo)[clk_pin]) if clk_src else False
+        # Apply any level-sensitive latches.
+        latches = [n for n in self.nodes.values() if isinstance(n, _FlipFlop) and not n.edge_triggered]
+        if latches:
+            self.settle()
+
     # --- persistence (positions belong to the view, so they are passed in)
 
     def to_dict(self, layout, include_library=False):
@@ -601,6 +1081,25 @@ class Circuit:
                 entry["state"] = n.state
             if isinstance(n, ParametricGate):
                 entry["bits"] = n.bits
+            if isinstance(n, ClockGate):
+                entry["frequency"] = n.frequency
+                entry["state"] = n.state
+            elif isinstance(n, SignalGenGate):
+                entry["pattern"] = n.pattern
+                entry["frequency"] = n.frequency
+                entry["loop"] = n.loop
+                entry["index"] = n.index
+                entry["done"] = n.done
+                entry["state"] = n.state
+            elif isinstance(n, BufferGate):
+                entry["state"] = list(n.state)
+            elif isinstance(n, RegisterGate):
+                entry["state"] = list(n.state)
+                entry["prev_clk"] = n.prev_clk
+            elif isinstance(n, _FlipFlop):
+                entry["q"] = n.q
+                entry["q_bar"] = n.q_bar
+                entry["prev_clk"] = n.prev_clk
             nodes.append(entry)
         data = {"nodes": nodes}
         if include_library:
@@ -621,6 +1120,33 @@ class Circuit:
                 node.state = bool(e.get("state", False))
             if "bits" in e and isinstance(node, ParametricGate):
                 circuit.set_bits(node, e["bits"])
+            if isinstance(node, ClockGate):
+                if "frequency" in e:
+                    node.set_frequency(e["frequency"])
+                node.state = bool(e.get("state", False))
+            elif isinstance(node, SignalGenGate):
+                if "pattern" in e or "frequency" in e or "loop" in e:
+                    node.set_config(
+                        e.get("pattern", node.pattern),
+                        e.get("frequency", node.frequency),
+                        e.get("loop", node.loop),
+                    )
+                node.index = max(0, min(int(e.get("index", 0)), len(node.pattern) - 1))
+                node.done = bool(e.get("done", False))
+                node.state = bool(e.get("state", node.pattern[node.index] == "1"))
+            elif isinstance(node, BufferGate):
+                if "state" in e and isinstance(e["state"], list):
+                    saved = [bool(v) for v in e["state"]]
+                    node.state = [saved[i] if i < len(saved) else False for i in range(node.bits)]
+            elif isinstance(node, RegisterGate):
+                if "state" in e and isinstance(e["state"], list):
+                    saved = [bool(v) for v in e["state"]]
+                    node.state = [saved[i] if i < len(saved) else False for i in range(node.bits)]
+                node.prev_clk = bool(e.get("prev_clk", False))
+            elif isinstance(node, _FlipFlop):
+                node.q = bool(e.get("q", False))
+                node.q_bar = bool(e.get("q_bar", not node.q))
+                node.prev_clk = bool(e.get("prev_clk", False))
         for e in data["nodes"]:
             dst = circuit.nodes[e["id"]]
             for slot, ref in enumerate(e["inputs"]):

@@ -6,12 +6,15 @@ import json
 import math
 import os
 import sys
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from icons import TOOL_ICON_PNG, TOOLBAR_ICON_PNG
-from logic import (ButtonSwitch, Circuit, CustomGate, Lamp, Library, ParametricGate,
-                   SevenSegment, Switch)
+from logic import (BufferGate, ButtonSwitch, Circuit, ClockGate, CustomGate, Lamp,
+                   Library, MAX_FREQ_HZ, MIN_FREQ_HZ, ParametricGate, RegisterGate,
+                   SequentialGate, SevenSegment, SignalGenGate, Switch, _FlipFlop,
+                   _clean_pattern)
 
 
 
@@ -43,6 +46,8 @@ GATE_SCALE_X = GATE_W / (SVG_OUT_X - SVG_IN_X)
 GATE_SCALE_Y = GRID_SIZE / 96
 
 SWITCH_SIZE = BUTTON_SIZE = (60, 40)
+CLOCK_SIZE = (80, 40)
+SIGGEN_SIZE = (120, 40)
 LAMP_SIZE = (40, 40)
 SEVENSEG_SIZE = (120, 160)
 SEVENSEG_PIN_PITCH = GRID_SIZE
@@ -62,10 +67,12 @@ _THEME_BASE = {
     "muted": "#666666", "btn_bg": "#f7f8fa", "btn_active": "#e4e7ec",
     "btn_on": "#cfe2ff", "btn_danger_on": "#f8d7da", "grid": "#e6eaf0",
     "ink": "#222222", "select_box": "#1e88e5", "gate_fill": "#ffffff",
-    "custom_fill": "#f4f8ff", "switch_on": "#b9efc6", "switch_off": "#eeeeee",
+    "custom_fill": "#f4f8ff", "seq_fill": "#f3f9f5", "seq_accent": "#1a7f37",
+    "switch_on": "#b9efc6", "switch_off": "#eeeeee",
     "switch_text_on": "#0f5132", "switch_text_off": "#222222",
     "lamp_on": "#ffe14d", "lamp_off": "#eeeeee", "wire_on": "#1a9d3a",
     "wire_off": "#777777", "wire_sel": "#d93025", "wire_draft": "#1e88e5",
+    "wire_dim": "#d0d5dd", "trace_net": "#d97706", "trace_up": "#0284c7", "trace_down": "#ea580c",
     "dot_off": "#ffffff", "seg_box": "#f0f2f5", "seg_screen": "#1d2026",
     "seg_on": "#ff3b30", "seg_off": "#343942", "seg_label_on": "#ffffff",
     "seg_label_off": "#7f8794", "comment_bg": "#fffbe6",
@@ -82,10 +89,12 @@ THEMES = {
         "muted": "#9aa4b2", "btn_bg": "#21252b", "btn_active": "#2f3540",
         "btn_on": "#2b4c7e", "btn_danger_on": "#6b2630", "grid": "#252a33",
         "ink": "#d0d7de", "select_box": "#58a6ff", "gate_fill": "#282c34",
-        "custom_fill": "#232a36", "switch_on": "#1f6f3b", "switch_off": "#2c313a",
+        "custom_fill": "#232a36", "seq_fill": "#1f2e26", "seq_accent": "#3fb950",
+        "switch_on": "#1f6f3b", "switch_off": "#2c313a",
         "switch_text_on": "#ffffff", "switch_text_off": "#e6edf3",
         "lamp_on": "#f5c518", "lamp_off": "#2c313a", "wire_on": "#3fb950",
         "wire_off": "#7d8590", "wire_sel": "#ff6b6b", "wire_draft": "#58a6ff",
+        "wire_dim": "#353b45", "trace_net": "#fbbf24", "trace_up": "#38bdf8", "trace_down": "#fb923c",
         "dot_off": "#21252b", "seg_box": "#232730", "seg_screen": "#111317",
         "seg_on": "#ff453a", "seg_off": "#2c313b", "seg_label_on": "#ffffff",
         "seg_label_off": "#6f7785", "comment_bg": "#2b2a1f",
@@ -105,21 +114,29 @@ def _gy(py): return (py - SVG_MID_Y) * GATE_SCALE_Y + 40
 def style(node):
     if isinstance(node, ButtonSwitch): return "button"
     if isinstance(node, Switch):       return "switch"
+    if isinstance(node, ClockGate):    return "clock"
+    if isinstance(node, SignalGenGate): return "siggen"
     if isinstance(node, Lamp):         return "lamp"
     if isinstance(node, SevenSegment): return "sevenseg"
-    if isinstance(node, (CustomGate, ParametricGate)): return "ic"
+    if isinstance(node, (CustomGate, ParametricGate, _FlipFlop)): return "ic"
     return "gate"
 
 
 def ic_title(node):
-    return f"{node.kind} ({node.bits}-bit)" if isinstance(node, ParametricGate) else node.kind
+    if isinstance(node, BufferGate):
+        return f"BUF ({node.bits}-bit)" if node.bits > 1 else "BUFFER"
+    if isinstance(node, RegisterGate):
+        return f"REG ({node.bits}-bit)" if node.bits > 1 else "REGISTER"
+    if isinstance(node, ParametricGate):
+        return f"{node.kind} ({node.bits}-bit)"
+    return node.kind
 
 
 def ic_size(node):
     rows = max(len(node.inputs), node.n_outputs, 1)
     li = max((len(n) for n in node.input_names), default=0)
     lo = max((len(n) for n in node.output_names), default=0)
-    w_raw = max(100, 6 * (li + lo) + 40, 8 * len(ic_title(node)) + 24)
+    w_raw = max(100, 6 * (li + lo) + 48, 8 * len(ic_title(node)) + 24)
     w = ((w_raw + GRID_SIZE - 1) // GRID_SIZE) * GRID_SIZE
     return w, (rows + 2) * GRID_SIZE
 
@@ -128,6 +145,8 @@ def base_node_size(node):
     k = style(node)
     if k == "switch":   return SWITCH_SIZE
     if k == "button":   return BUTTON_SIZE
+    if k == "clock":    return CLOCK_SIZE
+    if k == "siggen":   return SIGGEN_SIZE
     if k == "lamp":     return LAMP_SIZE
     if k == "sevenseg": return SEVENSEG_SIZE
     if k == "ic":       return ic_size(node)
@@ -549,6 +568,139 @@ class BitsDialog(_Dialog):
         self.result = bits; self.destroy()
 
 
+def _fmt_hz(freq):
+    return f"{freq:g} Hz"
+
+
+class ClockDialog(_Dialog):
+    def __init__(self, parent, node, theme):
+        super().__init__(parent, "Configure Clock", theme)
+        t = theme
+        tk.Label(self, text=f"CLOCK ({node.name})", font=("Helvetica", 10, "bold"),
+                 bg=t["panel_bg"], fg=t["text"]).pack(anchor="w", padx=12, pady=(10, 4))
+        row = tk.Frame(self, bg=t["panel_bg"]); row.pack(fill="x", padx=12, pady=4)
+        tk.Label(row, text=f"Frequency (Hz, {MIN_FREQ_HZ}\u2013{MAX_FREQ_HZ}):",
+                 bg=t["panel_bg"], fg=t["text"]).pack(side="left")
+        self.var = tk.StringVar(value=f"{node.frequency:g}")
+        self.entry = tk.Entry(row, textvariable=self.var, width=10, justify="center",
+                              bg=t["entry_bg"], fg=t["text"], insertbackground=t["text"])
+        self.entry.pack(side="right", padx=(10, 0))
+        presets = tk.Frame(self, bg=t["panel_bg"]); presets.pack(fill="x", padx=12, pady=2)
+        tk.Label(presets, text="Presets:", bg=t["panel_bg"], fg=t["muted"]).pack(side="left")
+        for hz in (0.5, 1, 2, 5, 10, 20):
+            tk.Button(presets, text=f"{hz}", width=3, command=lambda v=hz: self.var.set(str(v)),
+                      bg=t["btn_bg"], fg=t["text"], activebackground=t["btn_active"],
+                      relief="flat", padx=4, pady=1).pack(side="left", padx=2)
+        self.preview = tk.Label(self, text="", bg=t["panel_bg"], fg=t["muted"])
+        self.preview.pack(anchor="w", padx=12, pady=(4, 8))
+        self.var.trace_add("write", lambda *_: self._update_preview())
+        self._update_preview()
+        self._buttons(self._ok, "Apply")
+        self.bind("<Return>", lambda e: self._ok())
+        self.entry.selection_range(0, "end")
+        self._show(self.entry)
+
+    def _parsed(self):
+        try:
+            f = float(self.var.get().strip())
+        except ValueError:
+            return None
+        return f if (f == f and MIN_FREQ_HZ <= f <= MAX_FREQ_HZ) else None
+
+    def _update_preview(self):
+        f = self._parsed()
+        if f is None:
+            self.preview.config(text=f"Enter a number between {MIN_FREQ_HZ} and {MAX_FREQ_HZ} Hz.")
+        else:
+            period_ms = 1000.0 / f
+            self.preview.config(text=f"Period: {period_ms:.0f} ms ({period_ms / 2:.0f} ms high / low)")
+
+    def _ok(self):
+        f = self._parsed()
+        if f is None:
+            messagebox.showerror("Configure Clock",
+                                 f"Frequency must be between {MIN_FREQ_HZ} and {MAX_FREQ_HZ} Hz.",
+                                 parent=self)
+            return
+        self.result = f; self.destroy()
+
+
+class SignalGenDialog(_Dialog):
+    def __init__(self, parent, node, theme):
+        super().__init__(parent, "Configure Binary Signal Generator", theme)
+        t = theme
+        tk.Label(self, text=f"SIGNAL GEN ({node.name})", font=("Helvetica", 10, "bold"),
+                 bg=t["panel_bg"], fg=t["text"]).pack(anchor="w", padx=12, pady=(10, 4))
+
+        p_row = tk.Frame(self, bg=t["panel_bg"]); p_row.pack(fill="x", padx=12, pady=4)
+        tk.Label(p_row, text="Bit pattern (0/1):", bg=t["panel_bg"], fg=t["text"]).pack(side="left")
+        self.pat_var = tk.StringVar(value=node.pattern)
+        self.pat_entry = tk.Entry(p_row, textvariable=self.pat_var, width=22,
+                                  bg=t["entry_bg"], fg=t["text"], insertbackground=t["text"],
+                                  font=("Consolas", 10))
+        self.pat_entry.pack(side="right", padx=(10, 0))
+
+        pats = tk.Frame(self, bg=t["panel_bg"]); pats.pack(fill="x", padx=12, pady=2)
+        tk.Label(pats, text="Examples:", bg=t["panel_bg"], fg=t["muted"]).pack(side="left")
+        for p in ("10", "1010", "1100", "1000", "11110000"):
+            tk.Button(pats, text=p, command=lambda v=p: self.pat_var.set(v),
+                      bg=t["btn_bg"], fg=t["text"], activebackground=t["btn_active"],
+                      relief="flat", padx=4, pady=1, font=("Consolas", 8)).pack(side="left", padx=2)
+
+        f_row = tk.Frame(self, bg=t["panel_bg"]); f_row.pack(fill="x", padx=12, pady=4)
+        tk.Label(f_row, text=f"Tick rate (Hz, {MIN_FREQ_HZ}\u2013{MAX_FREQ_HZ}):",
+                 bg=t["panel_bg"], fg=t["text"]).pack(side="left")
+        self.freq_var = tk.StringVar(value=f"{node.frequency:g}")
+        self.freq_entry = tk.Entry(f_row, textvariable=self.freq_var, width=10, justify="center",
+                                   bg=t["entry_bg"], fg=t["text"], insertbackground=t["text"])
+        self.freq_entry.pack(side="right", padx=(10, 0))
+
+        self.loop_var = tk.BooleanVar(value=node.loop)
+        tk.Checkbutton(self, text="Repeat pattern continuously (Loop)",
+                       variable=self.loop_var, bg=t["panel_bg"], fg=t["text"],
+                       selectcolor=t["entry_bg"], activebackground=t["panel_bg"],
+                       activeforeground=t["text"]).pack(anchor="w", padx=12, pady=2)
+
+        self.preview = tk.Label(self, text="", bg=t["panel_bg"], fg=t["muted"])
+        self.preview.pack(anchor="w", padx=12, pady=(2, 8))
+        self.pat_var.trace_add("write", lambda *_: self._update_preview())
+        self.freq_var.trace_add("write", lambda *_: self._update_preview())
+        self._update_preview()
+        self._buttons(self._ok, "Apply")
+        self.bind("<Return>", lambda e: self._ok())
+        self.pat_entry.selection_range(0, "end")
+        self._show(self.pat_entry)
+
+    def _parsed(self):
+        try:
+            pat = _clean_pattern(self.pat_var.get())
+        except ValueError as exc:
+            return None, None, str(exc)
+        try:
+            freq = float(self.freq_var.get().strip())
+        except ValueError:
+            return None, None, "Enter a valid number for Hz."
+        if not (freq == freq and MIN_FREQ_HZ <= freq <= MAX_FREQ_HZ):
+            return None, None, f"Tick rate must be between {MIN_FREQ_HZ} and {MAX_FREQ_HZ} Hz."
+        return pat, freq, None
+
+    def _update_preview(self):
+        pat, freq, err = self._parsed()
+        if err:
+            self.preview.config(text=err)
+        else:
+            step_ms = 1000.0 / freq
+            self.preview.config(text=f"{len(pat)} bits \u00b7 {step_ms:.0f} ms/bit \u00b7 cycle {len(pat) * step_ms / 1000:.2f} s")
+
+    def _ok(self):
+        pat, freq, err = self._parsed()
+        if err:
+            messagebox.showerror("Configure Signal Generator", err, parent=self)
+            return
+        self.result = (pat, freq, self.loop_var.get())
+        self.destroy()
+
+
 class TruthTableWindow(tk.Toplevel):
     def __init__(self, parent, input_names, output_names, rows, theme):
         super().__init__(parent)
@@ -606,7 +758,7 @@ class App(tk.Tk):
         self.tool = "select"
         self.pen_color_idx = 0
         self.snap_enabled = True
-        self.dark_mode = False
+        self.dark_mode = True
         self.zoom = 1.0
         self.pan_x = self.pan_y = 0.0
         self._space_down = False
@@ -624,6 +776,13 @@ class App(tk.Tk):
         self._redo_stack = []
         self._history_before = None
         self._clipboard = None
+        self._trace = None
+        self.sim_running = False
+        self.sim_cycle_hz = 1.0
+        self.sim_cycle_count = 0
+        self._sim_after_id = None
+        self._sim_deadlines = {}
+        self._buffer_deadline = None
 
         self.ttk_style = ttk.Style(self); self.ttk_style.theme_use("clam")
         self._build_ui(); self._apply_theme(); self._load_library()
@@ -728,10 +887,10 @@ class App(tk.Tk):
         self.bar2 = tk.Frame(self); self.bar2.pack(fill="x")
         self.tool_buttons = {}
         self.tool_icon_images = {}
-        tool_names = {"select": "Select", "input": "Input", "pan": "Pan",
-                      "omni_eraser": "Omni-Eraser", "pen": "Pen", "text": "Text Box"}
+        tool_names = {"select": "Select", "input": "Input", "trace": "Trace Connection",
+                      "pan": "Pan", "omni_eraser": "Omni-Eraser", "pen": "Pen", "text": "Text Box"}
         self.tool_names = tool_names
-        for key in ("select", "input", "pan", "omni_eraser", "pen", "text"):
+        for key in ("select", "input", "trace", "pan", "omni_eraser", "pen", "text"):
             icon_data = TOOL_ICON_PNG[("light", key)]
             image = tk.PhotoImage(data=icon_data)
             self.tool_icon_images[("light", key)] = image
@@ -751,6 +910,8 @@ class App(tk.Tk):
         self.rotate_btn.bind("<Leave>", lambda _e: self.status.configure(text=getattr(self, "_tool_hint", "")))
         self.bits_btn = tk.Button(self.bar2, text="Set Bits", command=self.set_bits_selected,
                                   relief="flat", padx=9, pady=5); self.bits_btn.pack(side="left")
+        self.config_btn = tk.Button(self.bar2, text="Config Hz", command=self.configure_selected,
+                                    relief="flat", padx=9, pady=5); self.config_btn.pack(side="left")
         self.pen_color_btn = tk.Button(self.bar2, text="Ink: Auto", command=self.cycle_pen_color,
                                        relief="flat", padx=8, pady=5)
         self.pen_color_btn.pack(side="left")
@@ -768,6 +929,28 @@ class App(tk.Tk):
             b.bind("<Enter>", lambda _e, label=tip: self.status.configure(text=label))
             b.bind("<Leave>", lambda _e: self.status.configure(text=getattr(self, "_tool_hint", "")))
             if key == "zoom_reset": self.zoom_reset_btn = b
+
+        self.sep3 = tk.Frame(self.bar2, width=1); self.sep3.pack(side="left", fill="y", padx=6, pady=4)
+        self.sim_run_btn = tk.Button(self.bar2, text="\u25b6 Run", command=self.toggle_sim,
+                                     relief="flat", padx=9, pady=5)
+        self.sim_run_btn.pack(side="left")
+        self.sim_step_btn = tk.Button(self.bar2, text="\u23ed Step", command=self.step_simulation,
+                                      relief="flat", padx=8, pady=5)
+        self.sim_step_btn.pack(side="left")
+        self.sim_reset_btn = tk.Button(self.bar2, text="\u21ba Reset", command=self.reset_simulation,
+                                       relief="flat", padx=8, pady=5)
+        self.sim_reset_btn.pack(side="left")
+        self.sim_rate_label = tk.Label(self.bar2, text="Cycle Hz:")
+        self.sim_rate_label.pack(side="left", padx=(6, 2))
+        self.sim_rate_var = tk.StringVar(value=f"{self.sim_cycle_hz:g}")
+        self.sim_rate_spin = tk.Spinbox(self.bar2, from_=0.1, to=MAX_FREQ_HZ, increment=0.5,
+                                        width=5, textvariable=self.sim_rate_var, justify="center",
+                                        command=self._on_sim_rate_change)
+        self.sim_rate_spin.pack(side="left")
+        self.sim_rate_spin.bind("<Return>", lambda _e: (self._on_sim_rate_change(), self.canvas.focus_set()))
+        self.sim_rate_spin.bind("<FocusOut>", lambda _e: self._on_sim_rate_change())
+        self.sim_cycle_label = tk.Label(self.bar2, text="C: 0")
+        self.sim_cycle_label.pack(side="left", padx=(8, 4))
 
         self.top_divider = tk.Frame(self, height=2); self.top_divider.pack(fill="x")
 
@@ -819,14 +1002,23 @@ class App(tk.Tk):
         self.configure(bg=t["panel_bg"])
         for w in (self.bar1, self.bar2, self.sidebar): w.configure(bg=t["panel_bg"])
         self.body.configure(bg=t["bg"]); self.canvas.configure(bg=t["bg"])
-        for w in (self.top_divider, self.mid_divider, self.side_divider, self.sep1, self.sep2):
+        for w in (self.top_divider, self.mid_divider, self.side_divider, self.sep1, self.sep2, self.sep3):
             w.configure(bg=t["border"])
         self.status.configure(bg=t["panel_bg"])
         self.zoom_label.configure(bg=t["panel_bg"], fg=t["muted"])
-        for b in self.menu_buttons + [self.rename_btn, self.bits_btn, self.rotate_btn,
+        self.sim_rate_label.configure(bg=t["panel_bg"], fg=t["muted"])
+        self.sim_cycle_label.configure(bg=t["panel_bg"], fg=t["text"])
+        self.sim_rate_spin.configure(bg=t["entry_bg"], fg=t["text"],
+                                     buttonbackground=t["btn_bg"], insertbackground=t["text"])
+        for b in self.menu_buttons + [self.rename_btn, self.bits_btn, self.config_btn,
+                                      self.rotate_btn, self.sim_step_btn, self.sim_reset_btn,
                                       *self.zoom_icon_buttons.values()]:
             b.configure(bg=t["btn_bg"], fg=t["text"],
                         activebackground=t["btn_active"], activeforeground=t["text"])
+        self.sim_run_btn.configure(
+            text="\u23f8 Pause" if self.sim_running else "\u25b6 Run",
+            bg=t["btn_on"] if self.sim_running else t["btn_bg"],
+            fg=t["text"], activebackground=t["btn_active"], activeforeground=t["text"])
         # Refresh every toolbar image when the theme changes; keep image references alive.
         for key, b in self.toolbar_icon_buttons.items():
             b.configure(image=self._toolbar_icon(key))
@@ -873,7 +1065,7 @@ class App(tk.Tk):
         self.status.config(text=msg, fg=self.theme["status_ok"] if ok else self.theme["status_err"])
 
     def _typing_in_input(self):
-        return isinstance(self.focus_get(), (tk.Entry, tk.Text, ttk.Combobox))
+        return isinstance(self.focus_get(), (tk.Entry, tk.Text, ttk.Combobox, tk.Spinbox))
 
     # ---- shortcuts ----------------------------------------------------
 
@@ -892,7 +1084,7 @@ class App(tk.Tk):
         return "break"
 
     def _on_escape(self, _event=None):
-        self.arm(None); self.wire_draft = None; self.drag = None
+        self.arm(None); self.wire_draft = None; self.drag = None; self._trace = None
         self._commit_history(); self._clear_selection()
         if self.tool != "select": self.set_tool("select")
         else: self.say(""); self.redraw()
@@ -927,7 +1119,8 @@ class App(tk.Tk):
 
     def _restore_cursor(self):
         cursors = {"select": "crosshair" if self.placing else "", "input": "hand2",
-                   "pan": "fleur", "omni_eraser": "crosshair", "pen": "pencil", "text": "xterm"}
+                   "trace": "crosshair", "pan": "fleur", "omni_eraser": "crosshair",
+                   "pen": "pencil", "text": "xterm"}
         self.canvas.config(cursor=cursors[self.tool])
 
     # ---- zoom & pan ---------------------------------------------------
@@ -984,15 +1177,187 @@ class App(tk.Tk):
             if isinstance(node, ParametricGate): self.set_bits(node)
             else: self.say(f"'{node.name}' does not have a configurable bit width")
         else:
-            self.say("Select an adder, encoder, decoder, mux, or demux, then click Set Bits")
+            self.say("Select an adder, encoder, decoder, mux, demux, buffer, or register, then click Set Bits")
+
+    def configure_selected(self):
+        if self._typing_in_input(): return
+        if len(self.selected_nodes) > 1:
+            self.say("Select a single clock or signal generator to configure"); return
+        node = self.selected_node
+        if node and node.id in self.circuit.nodes:
+            if isinstance(node, (ClockGate, SignalGenGate)):
+                self.configure_node(node)
+            elif isinstance(node, ParametricGate):
+                self.set_bits(node)
+            else:
+                self.say(f"'{node.name}' has no frequency or pattern settings")
+        else:
+            self.say("Select a CLOCK or SIGNAL GEN, then click Config Hz")
+
+    def configure_node(self, node):
+        if isinstance(node, ClockGate):
+            d = ClockDialog(self, node, self.theme)
+            if d.result is None: return
+            self._begin_history()
+            node.set_frequency(d.result)
+            if self.sim_running:
+                self._sim_deadlines[node.id] = time.monotonic() + node.half_period()
+            self._commit_history()
+            self.say(f"{node.name}: {_fmt_hz(node.frequency)}", ok=True)
+            self.redraw()
+        elif isinstance(node, SignalGenGate):
+            d = SignalGenDialog(self, node, self.theme)
+            if d.result is None: return
+            pat, freq, loop = d.result
+            self._begin_history()
+            node.set_config(pat, freq, loop)
+            self.circuit.settle()
+            if self.sim_running:
+                self._sim_deadlines[node.id] = time.monotonic() + node.period()
+            self._commit_history()
+            self.say(f"{node.name}: {pat} @ {_fmt_hz(freq)}", ok=True)
+            self.redraw()
+
+    # ---- sequential simulation ---------------------------------------
+
+    def _on_sim_rate_change(self):
+        try:
+            val = float(self.sim_rate_var.get().strip())
+        except ValueError:
+            self.sim_rate_var.set(f"{self.sim_cycle_hz:g}")
+            return
+        if not (val == val and MIN_FREQ_HZ <= val <= MAX_FREQ_HZ):
+            self.sim_rate_var.set(f"{self.sim_cycle_hz:g}")
+            self.say(f"Cycle rate must be {MIN_FREQ_HZ}–{MAX_FREQ_HZ} Hz")
+            return
+        self.sim_cycle_hz = val
+        if self.sim_running:
+            self._buffer_deadline = time.monotonic() + 1.0 / self.sim_cycle_hz
+        self.say(f"Buffer cycle rate: {_fmt_hz(self.sim_cycle_hz)}", ok=True)
+
+    def _update_cycle_label(self):
+        self.sim_cycle_label.config(text=f"C: {self.sim_cycle_count}")
+
+    def _stop_sim(self):
+        self.sim_running = False
+        if self._sim_after_id is not None:
+            try: self.after_cancel(self._sim_after_id)
+            except tk.TclError: pass
+            self._sim_after_id = None
+        self._sim_deadlines.clear()
+        self._buffer_deadline = None
+        if hasattr(self, "sim_run_btn"):
+            t = self.theme
+            self.sim_run_btn.configure(text="\u25b6 Run", bg=t["btn_bg"])
+
+    def toggle_sim(self):
+        if self.sim_running:
+            self._stop_sim()
+            self.say("Simulation paused", ok=True)
+            return
+        self._on_sim_rate_change()
+        now = time.monotonic()
+        self._sim_deadlines = {}
+        for node in self.circuit.nodes.values():
+            if isinstance(node, ClockGate):
+                self._sim_deadlines[node.id] = now + node.half_period()
+            elif isinstance(node, SignalGenGate):
+                self._sim_deadlines[node.id] = now + node.period()
+        self._buffer_deadline = now + 1.0 / self.sim_cycle_hz
+        self.sim_running = True
+        t = self.theme
+        self.sim_run_btn.configure(text="\u23f8 Pause", bg=t["btn_on"])
+        self.say("Simulation running", ok=True)
+        self._sim_tick()
+
+    def _sim_tick(self):
+        if not self.sim_running:
+            return
+        now = time.monotonic()
+        changed = False
+        live_ids = set(self.circuit.nodes)
+        for nid in [k for k in self._sim_deadlines if k not in live_ids]:
+            del self._sim_deadlines[nid]
+
+        next_wakeup = now + 0.05
+        has_buffers = any(isinstance(n, BufferGate) for n in self.circuit.nodes.values())
+
+        for node in self.circuit.nodes.values():
+            if isinstance(node, ClockGate):
+                due = self._sim_deadlines.get(node.id)
+                if due is None:
+                    due = now + node.half_period()
+                    self._sim_deadlines[node.id] = due
+                if now >= due:
+                    node.toggle()
+                    changed = True
+                    due = max(due + node.half_period(), now + 0.005)
+                    self._sim_deadlines[node.id] = due
+                next_wakeup = min(next_wakeup, due)
+            elif isinstance(node, SignalGenGate):
+                due = self._sim_deadlines.get(node.id)
+                if due is None:
+                    due = now + node.period()
+                    self._sim_deadlines[node.id] = due
+                if now >= due:
+                    if node.step():
+                        changed = True
+                    else:
+                        # Still redraw so active bit index highlight advances.
+                        changed = True
+                    due = max(due + node.period(), now + 0.005)
+                    self._sim_deadlines[node.id] = due
+                next_wakeup = min(next_wakeup, due)
+
+        if has_buffers:
+            if self._buffer_deadline is None:
+                self._buffer_deadline = now + 1.0 / self.sim_cycle_hz
+            if now >= self._buffer_deadline:
+                self.circuit.step_buffers()
+                self.sim_cycle_count += 1
+                self._update_cycle_label()
+                changed = True
+                self._buffer_deadline = max(self._buffer_deadline + 1.0 / self.sim_cycle_hz, now + 0.005)
+            next_wakeup = min(next_wakeup, self._buffer_deadline)
+
+        if changed:
+            self.circuit.settle()
+            self.redraw()
+
+        delay_ms = max(12, min(50, int((next_wakeup - time.monotonic()) * 1000)))
+        self._sim_after_id = self.after(delay_ms, self._sim_tick)
+
+    def step_simulation(self):
+        self.circuit.step_all()
+        self.sim_cycle_count += 1
+        self._update_cycle_label()
+        self.redraw()
+        self.say(f"Stepped to cycle {self.sim_cycle_count}", ok=True)
+
+    def reset_simulation(self):
+        self.circuit.reset_state()
+        self.sim_cycle_count = 0
+        self._update_cycle_label()
+        if self.sim_running:
+            now = time.monotonic()
+            for node in self.circuit.nodes.values():
+                if isinstance(node, ClockGate):
+                    self._sim_deadlines[node.id] = now + node.half_period()
+                elif isinstance(node, SignalGenGate):
+                    self._sim_deadlines[node.id] = now + node.period()
+            self._buffer_deadline = now + 1.0 / self.sim_cycle_hz
+        self.redraw()
+        self.say("Sequential state reset", ok=True)
 
     def set_tool(self, tool):
         self.tool = tool; self.wire_draft = None; self.drag = None; self._eraser_pos = None
+        if tool != "trace": self._trace = None
         if tool != "select": self.arm(None); self._clear_selection()
         self._restore_cursor()
         hints = {
             "select": "Select: click items to select them; drag selected items to move them; use output pins to wire",
-            "input": "Input: click switches to toggle them; hold and release buttons to activate them",
+            "input": "Input: click switches/clocks/signal gens to toggle or step; hold buttons to activate",
+            "trace": "Trace: click a wire, pin, or part to highlight its connected net, upstream (blue) and downstream (orange)",
             "pan": "Pan: drag anywhere to move across the worktable (Esc exits)",
             "omni_eraser": "Omni-Eraser: click or drag across items to erase (Esc exits)",
             "pen": "Pen: drag to draw, right-click stroke to delete (Esc exits)",
@@ -1000,6 +1365,133 @@ class App(tk.Tk):
         }
         self._tool_hint = hints[tool]
         self.say(hints[tool], ok=True); self._apply_theme()
+
+    # ---- trace connection tool ---------------------------------------
+
+    def _pin_label(self, node, slot, is_output=False):
+        if is_output:
+            names = getattr(node, "output_names", None)
+            if names and slot < len(names): return f"{node.name}.{names[slot]}"
+            return node.name if node.n_outputs == 1 else f"{node.name}.OUT{slot}"
+        names = getattr(node, "input_names", None)
+        if names and slot < len(names): return f"{node.name}.{names[slot]}"
+        return node.name if len(node.inputs) == 1 else f"{node.name}.IN{slot}"
+
+    def _outgoing_wires(self, node_id, pin=None):
+        out = []
+        for dst in self.circuit.nodes.values():
+            for slot, src in enumerate(dst.inputs):
+                if src and src.id == node_id and (pin is None or dst.input_pins[slot] == pin):
+                    out.append((dst, slot))
+        return out
+
+    def _trace_upstream(self, start_node):
+        up_wires, up_nodes = set(), set()
+        seen = {start_node.id}
+        stack = [start_node]
+        while stack:
+            curr = stack.pop()
+            if curr is not start_node and curr.is_sequential:
+                continue
+            for slot, src in enumerate(curr.inputs):
+                if not src:
+                    continue
+                up_wires.add((curr.id, slot))
+                up_nodes.add(src.id)
+                if not src.is_sequential and src.id not in seen:
+                    seen.add(src.id)
+                    stack.append(src)
+        return up_wires, up_nodes
+
+    def _trace_downstream(self, start_nodes):
+        down_wires, down_nodes = set(), set()
+        seen = set()
+        stack = list(start_nodes)
+        while stack:
+            curr = stack.pop()
+            if curr.id in seen:
+                continue
+            seen.add(curr.id)
+            if curr.is_sequential:
+                continue
+            for dst, slot in self._outgoing_wires(curr.id):
+                down_wires.add((dst.id, slot))
+                down_nodes.add(dst.id)
+                if not dst.is_sequential and dst.id not in seen:
+                    stack.append(dst)
+        return down_wires, down_nodes
+
+    def _trace_net(self, src, pin):
+        fanout = self._outgoing_wires(src.id, pin)
+        net = {(dst.id, slot) for dst, slot in fanout}
+        focus_nodes = {src.id} | {dst.id for dst, _ in fanout}
+        up_wires, up_nodes = self._trace_upstream(src)
+        down_wires, down_nodes = self._trace_downstream([dst for dst, _ in fanout])
+        up_wires -= net
+        down_wires -= net
+        vals = self.circuit.evaluate_all()
+        bit = int(bool(vals.get(src.id, [False])[pin])) if pin < src.n_outputs else 0
+        loads = [self._pin_label(dst, slot, False) for dst, slot in fanout]
+        load_str = ", ".join(loads[:4]) + (f" (+{len(loads) - 4} more)" if len(loads) > 4 else "")
+        msg = f"Trace: {self._pin_label(src, pin, True)} = {bit} \u2192 {len(loads)} load(s)"
+        if load_str: msg += f" ({load_str})"
+        self._trace = {
+            "net": net, "up_wires": up_wires, "down_wires": down_wires,
+            "focus_nodes": focus_nodes,
+            "up_nodes": up_nodes - focus_nodes,
+            "down_nodes": down_nodes - focus_nodes,
+        }
+        self.say(msg, ok=True)
+
+    def _trace_node(self, node):
+        up_wires, up_nodes = self._trace_upstream(node)
+        down_wires, down_nodes = set(), set()
+        # Direct outputs from this node always trace even if node is sequential.
+        fanout = self._outgoing_wires(node.id)
+        for dst, slot in fanout:
+            down_wires.add((dst.id, slot))
+            down_nodes.add(dst.id)
+        extra_w, extra_n = self._trace_downstream([dst for dst, _ in fanout])
+        down_wires |= extra_w
+        down_nodes |= extra_n
+        focus = {node.id}
+        n_in = sum(1 for s in node.inputs if s)
+        msg = f"Trace: {node.name} ({node.kind}) \u00b7 {n_in} input(s) upstream, {len(fanout)} output wire(s) downstream"
+        self._trace = {
+            "net": set(), "up_wires": up_wires, "down_wires": down_wires,
+            "focus_nodes": focus,
+            "up_nodes": up_nodes - focus,
+            "down_nodes": down_nodes - focus,
+        }
+        self.say(msg, ok=True)
+
+    def _handle_trace_click(self, wx, wy):
+        port = self.port_at(wx, wy)
+        if port:
+            if port[0] == "out":
+                self._trace_net(port[1], port[2])
+            else:
+                dst, slot = port[1], port[2]
+                src = dst.inputs[slot]
+                if src:
+                    self._trace_net(src, dst.input_pins[slot])
+                else:
+                    self._trace_node(dst)
+            self.redraw(); return
+        hit = self.wire_at(wx, wy)
+        if hit:
+            dst, slot = hit
+            src = dst.inputs[slot]
+            if src:
+                self._trace_net(src, dst.input_pins[slot])
+                self.redraw(); return
+        node = self.node_at(wx, wy) or self.node_label_at(wx, wy)
+        if node:
+            self._trace_node(node)
+            self.redraw(); return
+        self._trace = None
+        self.say("Trace cleared — click a wire, pin, or part to trace", ok=True)
+        self.redraw()
 
     def cycle_pen_color(self):
         self.pen_color_idx = (self.pen_color_idx + 1) % len(PEN_COLORS); self._apply_theme()
@@ -1162,11 +1654,14 @@ class App(tk.Tk):
     def clear_board(self):
         if not (self.circuit.nodes or self.strokes or self.comments): return
         if not messagebox.askokcancel("Clear Board", "Remove everything from the board?"): return
+        self._stop_sim()
         self._begin_history()
         self.circuit = Circuit(self.library); self.layout = {}; self.wire_paths = {}
         self.strokes = []; self.comments = []; self.probes = []; self.junctions = []
         self._comment_boxes = {}; self.wire_draft = None; self.drag = None
         self._eraser_pos = None; self._clear_selection(); self.arm(None)
+        self._trace = None
+        self.sim_cycle_count = 0; self._update_cycle_label()
         self._commit_history(); self.redraw()
 
     # ---- info windows ------------------------------------------------
@@ -1213,6 +1708,11 @@ class App(tk.Tk):
         menu.add_command(label="AND Gate Demonstration", command=lambda: self.load_template("and"))
         menu.add_command(label="Half Adder", command=lambda: self.load_template("half_adder"))
         menu.add_command(label="Full Adder", command=lambda: self.load_template("full_adder"))
+        menu.add_separator()
+        menu.add_command(label="D Flip-Flop Toggle (\u00f72)", command=lambda: self.load_template("dff_toggle"))
+        menu.add_command(label="4-Bit Ripple Counter (JK FF)", command=lambda: self.load_template("ripple_counter"))
+        menu.add_command(label="4-Stage Buffer Pipeline", command=lambda: self.load_template("buffer_pipeline"))
+        menu.add_command(label="7-Segment Counter (0\u20139)", command=lambda: self.load_template("bcd_7seg"))
         try: menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
         finally: menu.grab_release()
 
@@ -1244,15 +1744,139 @@ class App(tk.Tk):
                 s, c = add("LAMP", 650, 140), add("LAMP", 650, 260)
                 circuit.connect(a, blk, 0); circuit.connect(b, blk, 1); circuit.connect(ci, blk, 2)
                 circuit.connect(blk, s, 0, 0); circuit.connect(blk, c, 0, 1)
+            elif template == "dff_toggle":
+                clk = add("CLOCK", 120, 200)
+                clk.set_frequency(1.0)
+                ff = add("D FF", 340, 180)
+                lamp = add("LAMP", 540, 180)
+                circuit.connect(clk, ff, 1, 0)   # CLK
+                circuit.connect(ff, ff, 0, 1)    # ~Q -> D
+                circuit.connect(ff, lamp, 0, 0)  # Q -> LAMP
+            elif template == "ripple_counter":
+                clk = add("CLOCK", 100, 220)
+                clk.set_frequency(2.0)
+                en = add("SWITCH", 100, 120)
+                en.name = "EN"; en.state = True
+                ffs = [add("JK FF", 280 + i * 180, 200) for i in range(4)]
+                lamps = [add("LAMP", 280 + i * 180, 80) for i in range(4)]
+                for i, ff in enumerate(ffs):
+                    ff.name = f"B{i}"
+                    circuit.connect(en, ff, 0, 0)     # J = 1
+                    circuit.connect(en, ff, 2, 0)     # K = 1
+                    circuit.connect(clk if i == 0 else ffs[i - 1], ff, 1, 0 if i == 0 else 1)  # ripple on ~Q rising edge
+                    circuit.connect(ff, lamps[i], 0, 0)
+                circuit.reset_state()
+            elif template == "buffer_pipeline":
+                gen = add("SIGNAL GEN", 120, 180)
+                gen.set_config("1000", 1.0, True)
+                bufs = [add("BUFFER", 290 + i * 150, 180) for i in range(4)]
+                lamps = [add("LAMP", 290 + i * 150, 80) for i in range(4)]
+                prev = gen
+                for i, buf in enumerate(bufs):
+                    buf.name = f"REG{i + 1}"
+                    circuit.connect(prev, buf, 0, 0)
+                    circuit.connect(buf, lamps[i], 0, 0)
+                    prev = buf
+            elif template == "bcd_7seg":
+                # --- 1. Mod-10 BCD counter (0..9 -> 0) ---
+                one = add("SWITCH", 100, 140); one.name = "+1"; one.state = True
+                clk = add("CLOCK", 100, 260); clk.set_frequency(1.0)
+                fa = add("FULL ADDER", 280, 260)
+                circuit.set_bits(fa, 4); fa.name = "INC"
+                reg = add("REGISTER", 480, 260)
+                circuit.set_bits(reg, 4); reg.name = "BCD"
+                # Reposition after resizing to 4-bit
+                for nd, (cx, cy) in ((fa, (280, 280)), (reg, (480, 280))):
+                    w, h = node_size(nd)
+                    layout[nd.id] = [round((cx - w / 2) / GRID_SIZE) * GRID_SIZE,
+                                     round((cy - h / 2) / GRID_SIZE) * GRID_SIZE]
+                rst10 = add("AND", 480, 480); rst10.name = "RST10"
+                q_lamps = [add("LAMP", 240 + i * 80, 80) for i in range(4)]
+                for i, l in enumerate(q_lamps): l.name = f"Q{i}"
+
+                circuit.connect(one, fa, 0, 0)          # A0 = 1 (+1)
+                for i in range(4):
+                    circuit.connect(reg, fa, 4 + i, i)  # B_i = Q_i
+                    circuit.connect(fa, reg, i, i)      # D_i = S_i
+                    circuit.connect(reg, q_lamps[i], 0, i)
+                circuit.connect(clk, reg, 4, 0)         # CLK
+                circuit.connect(reg, rst10, 0, 3)       # Q3 (8)
+                circuit.connect(reg, rst10, 1, 1)       # Q1 (2) -> 1010 resets to 0000
+                circuit.connect(rst10, reg, 5, 0)       # async RST
+
+                # --- 2. BCD -> 7-Segment Decoder (D=Q3, C=Q2, B=Q1, A=Q0) ---
+                def bcd_not(name, bit, x, y):
+                    g = add("NOT", x, y); g.name = name
+                    circuit.connect(reg, g, 0, bit)
+                    return g
+
+                def bcd_gate(kind, name, src_a, pin_a, src_b, pin_b, x, y):
+                    g = add(kind, x, y); g.name = name
+                    circuit.connect(src_a, g, 0, pin_a)
+                    circuit.connect(src_b, g, 1, pin_b)
+                    return g
+
+                nA = bcd_not("nA", 0, 680, 60)
+                nB = bcd_not("nB", 1, 680, 150)
+                nC = bcd_not("nC", 2, 680, 240)
+
+                xnor_ca = bcd_gate("XNOR", "C=A", reg, 2, reg, 0, 860, 60)
+                xnor_ba = bcd_gate("XNOR", "B=A", reg, 1, reg, 0, 860, 150)
+                nC_nA = bcd_gate("AND", "nCnA", nC, 0, nA, 0, 860, 240)
+                nC_B = bcd_gate("AND", "nCB", nC, 0, reg, 1, 860, 330)
+                B_nA = bcd_gate("AND", "BnA", reg, 1, nA, 0, 860, 420)
+                nB_nA = bcd_gate("AND", "nBnA", nB, 0, nA, 0, 860, 510)
+                C_nB = bcd_gate("AND", "CnB", reg, 2, nB, 0, 860, 600)
+                C_nA = bcd_gate("AND", "CnA", reg, 2, nA, 0, 860, 690)
+
+                # Segment A = D + B + XNOR(C, A)
+                a1 = bcd_gate("OR", "a1", reg, 3, reg, 1, 1060, 60)
+                seg_a = bcd_gate("OR", "segA", a1, 0, xnor_ca, 0, 1220, 60)
+                # Segment B = nC + XNOR(B, A)
+                seg_b = bcd_gate("OR", "segB", nC, 0, xnor_ba, 0, 1220, 150)
+                # Segment C = C + nB + A
+                c1 = bcd_gate("OR", "c1", reg, 2, nB, 0, 1060, 240)
+                seg_c = bcd_gate("OR", "segC", c1, 0, reg, 0, 1220, 240)
+                # Segment D = D + nC_nA + nC_B + B_nA + (C_nB & A)
+                d_cba = bcd_gate("AND", "CnBA", C_nB, 0, reg, 0, 1060, 330)
+                d1 = bcd_gate("OR", "d1", reg, 3, nC_nA, 0, 1060, 420)
+                d2 = bcd_gate("OR", "d2", nC_B, 0, B_nA, 0, 1060, 510)
+                d3 = bcd_gate("OR", "d3", d1, 0, d2, 0, 1220, 420)
+                seg_d = bcd_gate("OR", "segD", d3, 0, d_cba, 0, 1380, 330)
+                # Segment E = nC_nA + B_nA
+                seg_e = bcd_gate("OR", "segE", nC_nA, 0, B_nA, 0, 1220, 510)
+                # Segment F = D + nB_nA + C_nB + C_nA
+                f1 = bcd_gate("OR", "f1", reg, 3, nB_nA, 0, 1060, 600)
+                f2 = bcd_gate("OR", "f2", C_nB, 0, C_nA, 0, 1060, 690)
+                seg_f = bcd_gate("OR", "segF", f1, 0, f2, 0, 1220, 600)
+                # Segment G = D + nC_B + C_nB + C_nA
+                g1 = bcd_gate("OR", "g1", reg, 3, nC_B, 0, 1060, 780)
+                seg_g = bcd_gate("OR", "segG", g1, 0, f2, 0, 1220, 720)
+
+                disp = add("7-SEGMENT", 1560, 360); disp.name = "DIGIT"
+                for slot, sg in enumerate((seg_a, seg_b, seg_c, seg_d, seg_e, seg_f, seg_g)):
+                    circuit.connect(sg, disp, slot, 0)
+                circuit.reset_state()
         except (KeyError, ValueError, IndexError) as exc:
             messagebox.showerror("Template", f"Could not build template:\n{exc}"); return
 
         self._begin_history()
         prev = self._current_snapshot(); prev_undo = list(self._undo_stack)
         self._load(circuit, layout, None)
+        if template == "bcd_7seg":
+            self.comments = [
+                {"id": 1, "x": 40, "y": 16, "text": "Mod-10 BCD Counter (0\u20139 \u2192 0)\nClick Run to cycle!"},
+                {"id": 2, "x": 630, "y": 16, "text": "BCD to 7-Segment Decoder (built-in gates)"},
+            ]
+            self._next_comment_id = 3
+            self.zoom = 0.62; self.pan_x = 12; self.pan_y = 12
+            self._update_zoom_label(); self.redraw()
         self._undo_stack = prev_undo + [prev]; self._redo_stack.clear()
         self._saved_snapshot = None
-        self.say("Template loaded — save it as a project when ready", ok=True)
+        if template in ("dff_toggle", "ripple_counter", "buffer_pipeline", "bcd_7seg"):
+            self.say("Template loaded — click Run or Step to animate", ok=True)
+        else:
+            self.say("Template loaded — save it as a project when ready", ok=True)
 
     def show_truth_table(self):
         try: inputs, outputs, rows = self.circuit.truth_table(self.layout)
@@ -1309,7 +1933,7 @@ class App(tk.Tk):
         self.probes = [dict(x) for x in data.get("probes", [])]
         self.junctions = [list(x) for x in data.get("junctions", [])]
         self._next_comment_id = max((c["id"] for c in self.comments), default=0) + 1
-        self._comment_boxes = {}; self._clear_selection()
+        self._comment_boxes = {}; self._clear_selection(); self._trace = None
         self.wire_draft = None; self.drag = None; self._history_before = None
         self.redraw(); self._update_title()
 
@@ -1361,6 +1985,27 @@ class App(tk.Tk):
             node = self.circuit.add(e["kind"])
             if "bits" in e and isinstance(node, ParametricGate): self.circuit.set_bits(node, e["bits"])
             if isinstance(node, Switch): node.state = bool(e.get("state", False))
+            if isinstance(node, ClockGate):
+                if "frequency" in e: node.set_frequency(e["frequency"])
+                node.state = bool(e.get("state", False))
+            elif isinstance(node, SignalGenGate):
+                node.set_config(e.get("pattern", node.pattern), e.get("frequency", node.frequency),
+                                e.get("loop", node.loop))
+                node.index = max(0, min(int(e.get("index", 0)), len(node.pattern) - 1))
+                node.done = bool(e.get("done", False))
+                node.state = bool(e.get("state", node.pattern[node.index] == "1"))
+            elif isinstance(node, BufferGate) and isinstance(e.get("state"), list):
+                saved = [bool(v) for v in e["state"]]
+                node.state = [saved[i] if i < len(saved) else False for i in range(node.bits)]
+            elif isinstance(node, RegisterGate):
+                if isinstance(e.get("state"), list):
+                    saved = [bool(v) for v in e["state"]]
+                    node.state = [saved[i] if i < len(saved) else False for i in range(node.bits)]
+                node.prev_clk = bool(e.get("prev_clk", False))
+            elif isinstance(node, _FlipFlop):
+                node.q = bool(e.get("q", False))
+                node.q_bar = bool(e.get("q_bar", not node.q))
+                node.prev_clk = bool(e.get("prev_clk", False))
             id_map[e["id"]] = node.id
             self.layout[node.id] = [e["x"] + offset, e["y"] + offset]; new_nodes.append(node)
         for e in clip["nodes"]:
@@ -1437,17 +2082,21 @@ class App(tk.Tk):
                                                "This project has unsaved changes.\n\nSave before closing?")
             if choice is None: return
             if choice and not self.save_file(): return
+        self._stop_sim()
         self.destroy()
 
     def _load(self, circuit, layout, path, wire_paths=None, strokes=None, comments=None):
+        self._stop_sim()
         self.circuit, self.layout, self.path = circuit, layout, path
         self.wire_paths = dict(wire_paths or {})
         self.strokes = [dict(s) for s in (strokes or [])]
         self.comments = [dict(c) for c in (comments or [])]
         self.probes = []; self.junctions = []
+        self.sim_cycle_count = 0; self._update_cycle_label()
         self._next_comment_id = max((c["id"] for c in self.comments), default=0) + 1
         self._comment_boxes = {}; self.wire_draft = None; self.drag = None
         self._eraser_pos = None; self._clear_selection(); self.reset_view(); self.arm(None)
+        self._trace = None
         self._update_title(); self._saved_snapshot = self._current_snapshot()
         self._undo_stack.clear(); self._redo_stack.clear(); self._history_before = None
         self.redraw()
@@ -1832,6 +2481,7 @@ class App(tk.Tk):
         except ValueError as exc:
             self.say(str(exc))
             return
+        self.circuit.settle()
         if len(full_path) <= 2:
             pin = dst.input_pins[slot]
             s0 = output_port(src, self.layout[src.id], pin)
@@ -1887,17 +2537,24 @@ class App(tk.Tk):
         if self.tool == "omni_eraser":
             self.drag = {"mode": "eraser", "last": (wx, wy)}
             self._erase_at_point(wx, wy); self.redraw(); return
+        if self.tool == "trace":
+            self._handle_trace_click(wx, wy); return
 
         # --- input tool: operate input components without selecting/moving them ---
         if self.tool == "input":
             node = self.node_at(wx, wy) or self.node_label_at(wx, wy)
             if isinstance(node, ButtonSwitch):
                 node.state = True
+                self.circuit.settle()
                 self.drag = {"mode": "button", "node": node}
                 self.redraw(); return
             if isinstance(node, Switch):
-                node.toggle(); self._commit_history(); self.redraw(); return
-            self.say("Input: click a switch or button to change its state")
+                node.toggle(); self.circuit.settle(); self._commit_history(); self.redraw(); return
+            if isinstance(node, ClockGate):
+                node.toggle(); self.circuit.settle(); self.redraw(); return
+            if isinstance(node, SignalGenGate):
+                node.step(); self.circuit.settle(); self.redraw(); return
+            self.say("Input: click a switch, button, clock, or signal generator")
             return
 
         # --- select tool ---
@@ -2026,7 +2683,7 @@ class App(tk.Tk):
         if not d: return
         m = d["mode"]
         if m == "button":
-            d["node"].state = False; self.drag = None; self._commit_history(); self.redraw(); return
+            d["node"].state = False; self.circuit.settle(); self.drag = None; self._commit_history(); self.redraw(); return
         if m == "pen":
             if len(d["points"]) > 1:
                 self.strokes.append({"points": d["points"], "color": d["color"]})
@@ -2054,7 +2711,12 @@ class App(tk.Tk):
         if self._typing_in_input(): return
         wx, wy = self.s2w(e.x, e.y)
         node = self.node_at(wx, wy) or self.node_label_at(wx, wy)
-        if node: self.rename(node); return
+        if node:
+            if isinstance(node, (ClockGate, SignalGenGate)):
+                self.configure_node(node)
+            else:
+                self.rename(node)
+            return
         c = self.comment_at(wx, wy)
         if c: self._edit_comment(c)
 
@@ -2070,9 +2732,24 @@ class App(tk.Tk):
             self._clear_selection(); self.selected_nodes.add(node.id)
             menu.add_command(label="Rotate 90° clockwise", command=lambda: self._rotate_one(node))
             menu.add_command(label="Rename", command=lambda: self.rename(node))
+            if isinstance(node, ClockGate):
+                menu.add_command(label=f"Set Frequency ({_fmt_hz(node.frequency)})...",
+                                 command=lambda: self.configure_node(node))
+                menu.add_command(label="Toggle Output",
+                                 command=lambda: (node.toggle(), self.circuit.settle(), self.redraw()))
+            elif isinstance(node, SignalGenGate):
+                menu.add_command(label=f"Configure Signal ({_fmt_hz(node.frequency)})...",
+                                 command=lambda: self.configure_node(node))
+                menu.add_command(label="Step Next Bit",
+                                 command=lambda: (node.step(), self.circuit.settle(), self.redraw()))
+                menu.add_command(label="Reset Pattern",
+                                 command=lambda: (node.reset(), self.circuit.settle(), self.redraw()))
             if isinstance(node, ParametricGate):
                 menu.add_command(label=f"Set Bits ({node.bits}-bit)...",
                                  command=lambda: self.set_bits(node))
+            if isinstance(node, (BufferGate, RegisterGate, _FlipFlop)):
+                menu.add_command(label="Reset State",
+                                 command=lambda: (node.reset(), self.circuit.settle(), self.redraw()))
             menu.add_separator()
             menu.add_command(label="Delete", command=self._delete_selection)
         else:
@@ -2182,8 +2859,20 @@ class App(tk.Tk):
         pin = dst.input_pins[slot]
         on = src.id in values and values[src.id][pin]
         t = self.theme
-        color = t["wire_sel"] if selected else (t["wire_on"] if on else t["wire_off"])
-        width = self._lw(3 if selected else 2)
+        key = (dst.id, slot)
+        tr = self._trace
+        if tr is not None:
+            if key in tr["net"]:
+                color, width = t["trace_net"], self._lw(4)
+            elif key in tr["up_wires"]:
+                color, width = t["trace_up"], self._lw(3)
+            elif key in tr["down_wires"]:
+                color, width = t["trace_down"], self._lw(3)
+            else:
+                color, width = t["wire_dim"], self._lw(1)
+        else:
+            color = t["wire_sel"] if selected else (t["wire_on"] if on else t["wire_off"])
+            width = self._lw(3 if selected else 2)
         screen = [self.w2s(x, y) for x, y in pts]
         for a, b in zip(screen, screen[1:]):
             self.canvas.create_line(a[0], a[1], b[0], b[1], fill=color, width=width, capstyle="round")
@@ -2269,6 +2958,18 @@ class App(tk.Tk):
         x, y = self.layout[node.id]
         w, h = base_node_size(node); rw, rh = node_size(node)
         bx, by = x + (rw - w) / 2, y + (rh - h) / 2
+        if self._trace is not None:
+            tr = self._trace
+            t = self.theme
+            tc = (t["trace_net"] if node.id in tr["focus_nodes"]
+                  else t["trace_up"] if node.id in tr["up_nodes"]
+                  else t["trace_down"] if node.id in tr["down_nodes"] else None)
+            if tc:
+                pad = 5
+                sx0, sy0 = self.w2s(x - pad, y - pad)
+                sx1, sy1 = self.w2s(x + rw + pad, y + rh + pad)
+                self.canvas.create_rectangle(sx0, sy0, sx1, sy1, outline=tc,
+                                             width=self._lw(2), dash=(5, 3))
         angle = getattr(node, "orientation", 0) % 360
         # Canvas ids are sequential, so two markers bracket this node's items.
         start = self.canvas.create_line(0, 0, 0, 0) if angle else None
@@ -2276,6 +2977,8 @@ class App(tk.Tk):
         if k == "gate":      self._draw_gate(node, bx, by, selected)
         elif k == "switch":  self._draw_switch(node, bx, by, selected)
         elif k == "button":  self._draw_button(node, bx, by, selected)
+        elif k == "clock":   self._draw_clock(node, bx, by, selected)
+        elif k == "siggen":  self._draw_siggen(node, bx, by, selected)
         elif k == "lamp":    self._draw_lamp(node, bx, by, selected, values)
         elif k == "sevenseg":self._draw_sevenseg(node, bx, by, selected, values)
         else:                self._draw_ic(node, bx, by, selected, values)
@@ -2343,19 +3046,80 @@ class App(tk.Tk):
     def _draw_ic(self, node, x, y, selected, values):
         t = self.theme; w, h = ic_size(node)
         outline = t["wire_sel"] if selected else t["border"]
-        self._rect(x, y, w, h, t["custom_fill"], outline)
+        fill = t["seq_fill"] if isinstance(node, SequentialGate) else t["custom_fill"]
+        self._rect(x, y, w, h, fill, outline)
         self.canvas.create_text(*self.w2s(x + w / 2, y + GRID_SIZE / 2),
                                 text=ic_title(node), fill=t["text"],
                                 font=self._font(9, "bold"), anchor="center")
+        if isinstance(node, BufferGate):
+            self.canvas.create_text(*self.w2s(x + w / 2, y + h / 2 + 6),
+                                    text="z\u207b\u00b9" if node.bits == 1 else "NEXT",
+                                    fill=t["muted"], font=self._font(9, "bold"), anchor="center")
         rows = max(len(node.inputs), node.n_outputs, 1)
         for slot, name in enumerate(node.input_names):
             py = ic_pin_y(len(node.inputs), rows, slot)
-            self.canvas.create_text(*self.w2s(x + 4, y + py), text=name, fill=t["text"],
+            if name == "CLK":
+                tri = [(x + 1, y + py - 5), (x + 8, y + py), (x + 1, y + py + 5)]
+                self.canvas.create_line(self._flat(tri), fill=t["border"], width=self._lw(1))
+                tx = x + 10
+            else:
+                tx = x + 4
+            self.canvas.create_text(*self.w2s(tx, y + py), text=name, fill=t["text"],
                                     font=self._font(8), anchor="w")
         for pin, name in enumerate(node.output_names):
             py = ic_pin_y(node.n_outputs, rows, pin)
             self.canvas.create_text(*self.w2s(x + w - 4, y + py), text=name, fill=t["text"],
                                     font=self._font(8), anchor="e")
+
+    def _draw_clock(self, node, x, y, selected):
+        t = self.theme; w, h = base_node_size(node); on = node.state
+        self._rect(x, y, w, h, t["switch_on"] if on else t["switch_off"],
+                   t["wire_sel"] if selected else t["border"])
+        fg = t["switch_text_on"] if on else t["switch_text_off"]
+        wave = [(x + 10, y + 18), (x + 16, y + 18), (x + 16, y + 8),
+                (x + 28, y + 8), (x + 28, y + 18), (x + 40, y + 18),
+                (x + 40, y + 8), (x + 52, y + 8), (x + 52, y + 18), (x + 58, y + 18)]
+        self.canvas.create_line(self._flat(wave), fill=fg, width=self._lw(2))
+        self.canvas.create_text(*self.w2s(x + w - 11, y + 13), text="1" if on else "0",
+                                fill=fg, font=self._font(10, "bold"), anchor="center")
+        self.canvas.create_text(*self.w2s(x + w / 2, y + h - 10), text=_fmt_hz(node.frequency),
+                                fill=fg, font=self._font(8, "bold"), anchor="center")
+
+    def _draw_siggen(self, node, x, y, selected):
+        t = self.theme; w, h = base_node_size(node); on = node.state
+        self._rect(x, y, w, h, t["seq_fill"] if on else t["switch_off"],
+                   t["wire_sel"] if selected else t["border"])
+        header_fg = t["seq_accent"] if on else t["text"]
+        mode = "\u21bb" if node.loop else "\u2192"
+        self.canvas.create_text(*self.w2s(x + 6, y + 10),
+                                text=f"{_fmt_hz(node.frequency)} {mode}",
+                                fill=header_fg, font=self._font(8, "bold"), anchor="w")
+        self.canvas.create_text(*self.w2s(x + w - 6, y + 10),
+                                text="DONE" if node.done else ("1" if on else "0"),
+                                fill=t["muted"] if node.done else header_fg,
+                                font=self._font(8, "bold"), anchor="e")
+        # Draw compact scrolling window of up to 7 bits around current index.
+        pat = node.pattern
+        n = len(pat)
+        win = min(7, n)
+        start = max(0, min(node.index - win // 2, n - win))
+        cell_w = (w - 12) / win
+        for k in range(win):
+            idx = start + k
+            bit = pat[idx]
+            active = (not node.done) and idx == node.index
+            cx0 = x + 6 + k * cell_w
+            cx = cx0 + cell_w / 2
+            if active:
+                sx0, sy0 = self.w2s(cx0 + 1, y + 20)
+                sx1, sy1 = self.w2s(cx0 + cell_w - 1, y + 35)
+                self.canvas.create_rectangle(sx0, sy0, sx1, sy1,
+                                             fill=t["switch_on"] if bit == "1" else t["btn_active"],
+                                             outline=t["seq_accent"] if bit == "1" else t["border"],
+                                             width=self._lw(1))
+            self.canvas.create_text(*self.w2s(cx, y + 27.5), text=bit,
+                                    fill=t["text"] if active else t["muted"],
+                                    font=self._font(8, "bold" if active else ""), anchor="center")
 
     def _draw_switch(self, node, x, y, selected):
         t = self.theme; w, h = base_node_size(node); on = node.state
