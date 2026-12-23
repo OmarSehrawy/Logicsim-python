@@ -1,4 +1,4 @@
-"""GUI layer of the gate simulator v2 (tkinter)."""
+"""GUI layer of the gate simulator v3 (tkinter)."""
 import base64
 import contextlib
 import heapq
@@ -1059,7 +1059,7 @@ class App(tk.Tk):
         self.zoom_reset_btn.bind("<Enter>", lambda _e: self.status.configure(text=f"Reset zoom (currently {round(self.zoom * 100)}%)"))
 
     def _update_title(self):
-        self.title(f"Logic Gates - {self.path or 'untitled'}")
+        self.title(f"Logic Gates v3 - {self.path or 'untitled'}")
 
     def say(self, msg="", ok=False):
         self.status.config(text=msg, fg=self.theme["status_ok"] if ok else self.theme["status_err"])
