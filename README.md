@@ -1,12 +1,12 @@
-# Logic Gate Simulator (v2)
+# Logic Gate Simulator (v3)
 
-A drag-and-wire logic gate sandbox written in Python with tkinter. Build digital circuits on a grid-aligned worktable, wire components together, probe live signals, and save your work as JSON.
+A drag-and-wire combinational and sequential logic gate sandbox written in Python with tkinter. Build digital circuits on a grid-aligned worktable, wire components together, trace live signal paths, run clocks and flip-flops, and save your work as JSON.
 
 ```
 python view.py
 ```
 
-Or run the standalone Windows executable at `dist/LogicGateSimulator-v2.exe`.
+Or run the standalone Windows executable at `dist/LogicGateSimulator-v3.exe`.
 
 ## Files
 
@@ -185,12 +185,12 @@ python -m PyInstaller --noconfirm --onefile --windowed ^
     --icon assets/icon.ico ^
     --add-data "assets/icon.ico;assets" ^
     --add-data "assets/icon.png;assets" ^
-    --name LogicGateSimulator-v2 view.py
+    --name LogicGateSimulator-v3 view.py
 ```
 
 (Use `\` line continuations on macOS/Linux.)
 
-The resulting `dist/LogicGateSimulator-v2.exe` is standalone. `components.json` is created next to the executable.
+The resulting `dist/LogicGateSimulator-v3.exe` is standalone. `components.json` is created next to the executable.
 
 ## Architecture notes
 
