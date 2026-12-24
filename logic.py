@@ -1,7 +1,8 @@
 """Logic layer of the gate simulator.
 
-Nothing in this file knows about tkinter or drawing. The GUI (view.py) only
-talks to it through `Circuit`, `Library` and the node classes below.
+Run this file to start the app. The logic classes below do no drawing: the
+GUI (the gui package) talks to them through `Circuit`, `Library` and the
+node classes.
 """
 import itertools
 import json
@@ -11,9 +12,9 @@ BUILTIN_CATEGORIES = [
     ("Basic Gates", ["AND", "OR", "NOT"]),
     ("Compound Gates", ["NAND", "NOR", "XOR", "XNOR"]),
     ("Adders", ["HALF ADDER", "FULL ADDER"]),
-    ("Encoding", ["ENCODER", "DECODER"]),
+    ("Encoding", ["ENCODER", "DECODER", "7SEG ENCODER", "7SEG DECODER"]),
     ("Multiplexing", ["MUX", "DEMUX"]),
-    ("Sequential", ["CLOCK", "SIGNAL GEN", "BUFFER", "REGISTER"]),
+    ("Sequential", ["CLOCK", "SIGNAL GEN", "BUFFER", "REGISTER", "COUNTER"]),
     ("Flip-Flops", ["SR LATCH", "D LATCH", "SR FF", "D FF", "JK FF", "T FF"]),
     ("Input / Output", ["SWITCH", "BUTTON", "LAMP", "7-SEGMENT"]),
 ]
@@ -522,6 +523,61 @@ class RegisterGate(ParametricGate, SequentialGate):
         self._pending = None
 
 
+# ------------------------------------------- 7-segment blocks and counter
+
+# Lit segments for the hex digits 0-F.
+SEGMENT_DIGITS = ("ABCDEF", "BC", "ABDEG", "ABCDG", "BCFG", "ACDFG", "ACDEFG",
+                  "ABC", "ABCDEFG", "ABCDFG", "ABCEFG", "CDEFG", "ADEF",
+                  "BCDEG", "ADEFG", "AEFG")
+
+
+class SevenSegDecoder(base_gate):
+    """4-bit value (D0 = least significant) -> segments A-G, showing 0-F."""
+    kind = "7SEG DECODER"
+    input_names = ("D0", "D1", "D2", "D3")
+    output_names = tuple("ABCDEFG")
+    max_inputs = 4
+    n_outputs = 7
+
+    def compute(self, values):
+        lit = SEGMENT_DIGITS[_to_int(values)]
+        return [seg in lit for seg in self.output_names]
+
+
+class SevenSegEncoder(base_gate):
+    """Segments A-G -> 4-bit value. V=0 (and value 0) if no digit matches."""
+    kind = "7SEG ENCODER"
+    input_names = tuple("ABCDEFG")
+    output_names = ("D0", "D1", "D2", "D3", "V")
+    max_inputs = 7
+    n_outputs = 5
+
+    def compute(self, values):
+        lit = "".join(n for n, v in zip(self.input_names, values) if v)
+        valid = lit in SEGMENT_DIGITS
+        digit = SEGMENT_DIGITS.index(lit) if valid else 0
+        return [bool((digit >> i) & 1) for i in range(4)] + [valid]
+
+
+class CounterGate(RegisterGate):
+    """Binary up-counter (1-8 bits): counts rising CLK edges, async RST."""
+    kind = "COUNTER"
+    default_bits = 4
+    _pin_aliases = {"Q": "Q0", "Q0": "Q"}
+
+    def pins(self, n):
+        return ("CLK", "RST"), (["Q"] if n == 1 else [f"Q{i}" for i in range(n)])
+
+    def sample_settle(self, values):
+        clk, rst = bool(values[0]), bool(values[1])
+        count = _to_int(self.state)
+        if rst:
+            count = 0
+        elif clk and not self.prev_clk:
+            count += 1
+        self._pending = ([bool((count >> i) & 1) for i in range(self.bits)], clk)
+
+
 class _FlipFlop(SequentialGate):
     """Shared base for latches and flip-flops with Q and ~Q outputs."""
     output_names = ("Q", "~Q")
@@ -696,13 +752,14 @@ class SevenSegment(base_gate):
 
 GATE_TYPES = [AndGate, OrGate, NotGate, NandGate, NorGate, XorGate, XnorGate]
 SEQUENTIAL_TYPES = [
-    ClockGate, SignalGenGate, BufferGate, RegisterGate,
+    ClockGate, SignalGenGate, BufferGate, RegisterGate, CounterGate,
     SRLatch, DLatch, SRFlipFlop, DFlipFlop, JKFlipFlop, TFlipFlop,
 ]
 NODE_TYPES = {
     cls.kind: cls
     for cls in GATE_TYPES + [
         HalfAdder, FullAdder, Decoder, Encoder, Mux, Demux,
+        SevenSegDecoder, SevenSegEncoder,
     ] + SEQUENTIAL_TYPES + [
         Switch, ButtonSwitch, Lamp, SevenSegment,
     ]
@@ -841,6 +898,9 @@ class Circuit:
                 "SIGNAL GEN": "GEN",
                 "BUFFER": "BUF",
                 "REGISTER": "REG",
+                "COUNTER": "CNT",
+                "7SEG ENCODER": "SENC",
+                "7SEG DECODER": "SDEC",
                 "SR LATCH": "SRL",
                 "D LATCH": "DL",
                 "SR FF": "SRFF",
@@ -968,6 +1028,96 @@ class Circuit:
                 switch.state = state
         return [s.name for s in switches], [l.name for l in lamps], rows
 
+    def state_diagram(self, layout, max_inputs=6, max_states=64):
+        """Explore every state reachable from reset.
+
+        Inputs are SWITCHes, BUTTONs and SIGNAL GENs. One transition is one
+        pulse of all CLOCKs (and one BUFFER cycle); a circuit with only
+        latches just settles. Works on a copy, so the board is not touched.
+
+        Returns (state bit names, input names, state labels, edges), where
+        state 0 is the reset state and edges maps (from, to) to the list of
+        input bit strings causing that transition.
+        """
+        sim, _ = Circuit.from_dict(self.to_dict(layout), self.library)
+        nodes = sorted(sim.nodes.values(), key=lambda n: (layout[n.id][1], layout[n.id][0]))
+        memory = [n for n in nodes if isinstance(n, (_FlipFlop, RegisterGate, BufferGate))]
+        clocks = [n for n in nodes if isinstance(n, ClockGate)]
+        inputs = [n for n in nodes if isinstance(n, (Switch, SignalGenGate))]
+        buffers = [n for n in memory if isinstance(n, BufferGate)]
+        if not memory:
+            raise ValueError("Add a flip-flop, latch, register, counter or buffer first")
+        if not clocks and any(isinstance(n, RegisterGate)
+                              or (isinstance(n, _FlipFlop) and n.edge_triggered) for n in memory):
+            raise ValueError("Edge-triggered parts need a CLOCK to drive the state diagram")
+        if len(inputs) > max_inputs:
+            raise ValueError(f"{len(inputs)} inputs is too many (the limit is {max_inputs})")
+
+        def snapshot():
+            return tuple((n.q, n.q_bar) if isinstance(n, _FlipFlop) else tuple(n.state)
+                         for n in memory)
+
+        def restore(state):
+            for n, value in zip(memory, state):
+                if isinstance(n, _FlipFlop):
+                    n.q, n.q_bar = value
+                else:
+                    n.state = list(value)
+
+        def sync_clocks():
+            values = sim.evaluate_all()
+            for n in memory:
+                if "CLK" in getattr(n, "input_names", ()):
+                    slot = n.input_names.index("CLK")
+                    src = n.inputs[slot]
+                    n.prev_clk = bool(src and values[src.id][n.input_pins[slot]])
+
+        def label(state):
+            parts = []
+            for n, value in zip(memory, state):
+                if isinstance(n, _FlipFlop):
+                    q, q_bar = value
+                    parts.append(str(int(q)) if q != q_bar else "X")
+                else:                       # most significant bit first
+                    parts.append("".join(str(int(v)) for v in reversed(value)))
+            return " ".join(parts)
+
+        sim.reset_state()
+        states = [snapshot()]
+        index, edges = {states[0]: 0}, {}
+        for i, state in enumerate(states):            # grows while we walk it
+            for combo in itertools.product([False, True], repeat=len(inputs)):
+                restore(state)
+                for n, value in zip(inputs, combo):
+                    n.state = value
+                for n in clocks:
+                    n.state = False
+                sync_clocks()
+                sim.settle()                          # latches and async resets
+                if buffers:
+                    values = sim.evaluate_all()
+                    for n in buffers:
+                        n.sample_cycle([bool(s and values[s.id][p])
+                                        for s, p in zip(n.inputs, n.input_pins)])
+                for n in clocks:
+                    n.state = True
+                for n in buffers:
+                    n.commit_cycle()
+                sim.settle()
+                for n in clocks:
+                    n.state = False
+                sim.settle()
+                result = snapshot()
+                if result not in index:
+                    if len(states) >= max_states:
+                        raise ValueError(f"More than {max_states} states: too many to draw")
+                    index[result] = len(states)
+                    states.append(result)
+                edges.setdefault((i, index[result]), []).append(
+                    "".join(str(int(v)) for v in combo))
+        return ([n.name for n in memory], [n.name for n in inputs],
+                [label(s) for s in states], edges)
+
     def evaluate_all(self):
         """{node id: [output values]} for every node."""
         memo = {}
@@ -1051,7 +1201,8 @@ class Circuit:
         memo = {}
         for n in self.nodes.values():
             if isinstance(n, RegisterGate):
-                clk_src, clk_pin = n.inputs[n.bits], n.input_pins[n.bits]
+                ci = n.input_names.index("CLK")
+                clk_src, clk_pin = n.inputs[ci], n.input_pins[ci]
                 n.prev_clk = bool(clk_src.evaluate_all(memo)[clk_pin]) if clk_src else False
             elif isinstance(n, _FlipFlop) and n.edge_triggered and "CLK" in n.input_names:
                 ci = n.input_names.index("CLK")
@@ -1155,3 +1306,13 @@ class Circuit:
                 src_id, pin = (ref, 0) if isinstance(ref, int) else ref
                 circuit.connect(circuit.nodes[src_id], dst, slot, pin)
         return circuit, layout
+
+
+def main():
+    # Imported here because the GUI itself imports this module.
+    from gui.app import App
+    App().mainloop()
+
+
+if __name__ == "__main__":
+    main()
