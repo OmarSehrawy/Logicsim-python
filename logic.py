@@ -11,7 +11,7 @@ import json
 BUILTIN_CATEGORIES = [
     ("Basic Gates", ["AND", "OR", "NOT"]),
     ("Compound Gates", ["NAND", "NOR", "XOR", "XNOR"]),
-    ("Adders", ["HALF ADDER", "FULL ADDER"]),
+    ("Adders", ["HALF ADDER", "FULL ADDER", "ALU"]),
     ("Encoding", ["ENCODER", "DECODER", "7SEG ENCODER", "7SEG DECODER"]),
     ("Multiplexing", ["MUX", "DEMUX"]),
     ("Sequential", ["CLOCK", "SIGNAL GEN", "BUFFER", "REGISTER", "COUNTER"]),
@@ -217,6 +217,40 @@ class FullAdder(ParametricGate):
         total = (_to_int(values[:n]) + _to_int(values[n:2 * n])
                  + int(bool(values[2 * n])))
         return [bool((total >> i) & 1) for i in range(n + 1)]
+
+
+class ALU(ParametricGate):
+    """N-bit ALU. S1 S0: 00 = A+B, 01 = A-B, 10 = A AND B, 11 = A OR B.
+
+    Flags: Z = result is zero, C = carry out (for SUB, 1 means no borrow),
+    N = top bit of the result, V = signed overflow. C and V are 0 for AND/OR.
+    """
+    kind = "ALU"
+    min_bits, max_bits, default_bits = 1, 8, 4
+    bits_label = "Bits per operand"
+
+    def pins(self, n):
+        return (
+            [f"A{i}" for i in range(n)] + [f"B{i}" for i in range(n)] + ["S0", "S1"],
+            [f"Y{i}" for i in range(n)] + ["Z", "C", "N", "V"],
+        )
+
+    def compute(self, values):
+        n = self.bits
+        mask, sign = (1 << n) - 1, 1 << (n - 1)
+        a, b = _to_int(values[:n]), _to_int(values[n:2 * n])
+        s0, s1 = bool(values[2 * n]), bool(values[2 * n + 1])
+        carry = overflow = False
+        if s1:
+            result = a | b if s0 else a & b
+        else:
+            operand = b ^ mask if s0 else b       # SUB is A + ~B + 1
+            total = a + operand + int(s0)
+            result = total & mask
+            carry = total > mask
+            overflow = bool(~(a ^ operand) & (a ^ result) & sign)
+        return ([bool((result >> i) & 1) for i in range(n)]
+                + [result == 0, carry, bool(result & sign), overflow])
 
 
 class Decoder(ParametricGate):
@@ -758,7 +792,7 @@ SEQUENTIAL_TYPES = [
 NODE_TYPES = {
     cls.kind: cls
     for cls in GATE_TYPES + [
-        HalfAdder, FullAdder, Decoder, Encoder, Mux, Demux,
+        HalfAdder, FullAdder, ALU, Decoder, Encoder, Mux, Demux,
         SevenSegDecoder, SevenSegEncoder,
     ] + SEQUENTIAL_TYPES + [
         Switch, ButtonSwitch, Lamp, SevenSegment,
@@ -890,6 +924,7 @@ class Circuit:
                 "7-SEGMENT": "SEG",
                 "HALF ADDER": "HA",
                 "FULL ADDER": "FA",
+                "ALU": "ALU",
                 "ENCODER": "ENC",
                 "DECODER": "DEC",
                 "MUX": "MUX",

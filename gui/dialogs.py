@@ -125,7 +125,8 @@ class BitsDialog(_Dialog):
         desc = {"DECODER": f"{bits}-to-{2 ** bits} decoder",
                 "ENCODER": f"{2 ** bits}-to-{bits} priority encoder",
                 "MUX": f"{2 ** bits}-to-1 multiplexer",
-                "DEMUX": f"1-to-{2 ** bits} demultiplexer"}.get(k, f"{bits}-bit {k.lower()}")
+                "DEMUX": f"1-to-{2 ** bits} demultiplexer",
+                "ALU": f"{bits}-bit ALU"}.get(k, f"{bits}-bit {k.lower()}")
         self.preview.config(text=f"{desc} ({n_in} in, {n_out} out)")
 
     def _ok(self):
@@ -357,3 +358,66 @@ class StateDiagramWindow(tk.Toplevel):
             c.create_text(x, y, text=value, width=2 * r - 6, justify="center",
                           fill=theme["text"], font=("Helvetica", 10, "bold"))
         self.bind("<Escape>", lambda e: self.destroy())
+
+PART_INFO = {
+    "AND": "Output is 1 only when every input is 1.",
+    "OR": "Output is 1 when at least one input is 1.",
+    "NOT": "Output is the opposite of the input.",
+    "NAND": "Output is 0 only when every input is 1.",
+    "NOR": "Output is 1 only when every input is 0.",
+    "XOR": "Output is 1 when the two inputs differ.",
+    "XNOR": "Output is 1 when the two inputs match.",
+    "HALF ADDER": "Adds A and B, giving a sum and a carry.",
+    "FULL ADDER": "Adds A, B and a carry in, giving a sum and a carry out.",
+    "ALU": "S1 S0 selects: 00 A+B, 01 A-B, 10 A AND B, 11 A OR B.\n"
+           "Z: result is zero. C: carry out (on SUB, 1 = no borrow).\n"
+           "N: negative (top bit). V: signed overflow. C and V are 0 for AND/OR.",
+    "ENCODER": "Outputs the number of the highest active input. V = any input active.",
+    "DECODER": "Turns on the one output selected by the binary input.",
+    "7SEG ENCODER": "Turns segments A-G back into a 4-bit value. V = pattern recognised.",
+    "7SEG DECODER": "Drives segments A-G to show a 4-bit value as 0-F.",
+    "MUX": "The select bits choose which data input goes to Y.",
+    "DEMUX": "The select bits choose which output receives D.",
+    "CLOCK": "Square wave at the set frequency.",
+    "SIGNAL GEN": "Plays a bit pattern, one bit per tick.",
+    "BUFFER": "Passes D to Q on the next cycle.",
+    "REGISTER": "Stores D on a rising CLK edge. RST clears it.",
+    "COUNTER": "Counts rising CLK edges, wrapping at the top. RST clears it.",
+    "SR LATCH": "S sets Q, R resets it. S = R = 1 drives both outputs to 0.",
+    "D LATCH": "Q follows D while EN is 1, and holds when EN is 0.",
+    "SR FF": "On a rising CLK edge, S sets Q and R resets it. S = R = 1 drives both to 0.",
+    "D FF": "Q takes the value of D on a rising CLK edge.",
+    "JK FF": "On a rising CLK edge: J sets, K resets, both toggle.",
+    "T FF": "Q toggles on a rising CLK edge while T is 1.",
+    "SWITCH": "Manual input. Click with the Input tool to flip it.",
+    "BUTTON": "Outputs 1 only while pressed.",
+    "LAMP": "Lights when its input is 1.",
+    "7-SEGMENT": "Display with one input per segment, A-G.",
+}
+
+
+class InfoDialog(_Dialog):
+    """Read-only description of a part and its pin values right now."""
+
+    def __init__(self, parent, node, inputs, outputs, theme):
+        """`inputs` and `outputs` are lists of (pin name, text)."""
+        super().__init__(parent, "Part Info", theme)
+        t = theme
+        def label(text, **options):
+            options = {"bg": t["panel_bg"], "fg": t["text"], **options}
+            tk.Label(self, text=text, justify="left", anchor="w", wraplength=380,
+                     **options).pack(fill="x", padx=14, pady=2)
+        label(f"{node.kind}  ({node.name})", font=("Helvetica", 12, "bold"))
+        label(PART_INFO.get(node.kind, "Custom gate built from other parts."))
+        for title, pins in (("Inputs", inputs), ("Outputs", outputs)):
+            if not pins: continue
+            label(title, font=("Helvetica", 10, "bold"))
+            columns = 1 if len(pins) <= 8 else 2
+            rows = (len(pins) + columns - 1) // columns
+            table = tk.Frame(self, bg=t["panel_bg"]); table.pack(anchor="w", padx=14)
+            for i, (name, value) in enumerate(pins):
+                tk.Label(table, text=f"{name}:  {value}", bg=t["panel_bg"], fg=t["text"]
+                         ).grid(row=i % rows, column=i // rows, sticky="w", padx=(0, 18))
+        tk.Button(self, text="Close", width=10, command=self.destroy, bg=t["btn_bg"],
+                  fg=t["text"], activebackground=t["btn_active"]).pack(pady=10)
+        self._show(self)

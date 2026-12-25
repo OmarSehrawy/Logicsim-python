@@ -35,14 +35,17 @@ Or open **Templates** for a ready-made circuit: AND demo, half adder, full adder
 |----------|-------|
 | Gates | AND, OR, NOT, NAND, NOR, XOR, XNOR |
 | Adders | HALF ADDER, FULL ADDER (1–8 bits) |
+| ALU | ALU (1–8 bits, default 4) |
 | Encoding | ENCODER, DECODER (1–4 bits), 7SEG ENCODER, 7SEG DECODER |
 | Multiplexing | MUX, DEMUX (1–4 select bits) |
 | Sequential | CLOCK, SIGNAL GEN, BUFFER, REGISTER, COUNTER (1–8 bits) |
 | Flip-flops | SR LATCH, D LATCH, SR FF, D FF, JK FF, T FF |
 | Input / output | SWITCH, BUTTON, LAMP, 7-SEGMENT |
 
+- Right-click a part and choose **Info** to see what it does and its pin values.
 - Change bit width with **Set Bits** or the right-click menu.
 - Double-click a CLOCK or SIGNAL GEN to set its frequency or pattern.
+- The ALU selects with `S1 S0`: 00 ADD, 01 SUB, 10 AND, 11 OR. Flags are `Z` (zero), `C` (carry; 1 means no borrow on SUB), `N` (negative) and `V` (signed overflow). `C` and `V` are 0 for AND/OR.
 - The 7SEG DECODER shows hex 0–F. The encoder reverses it, and its `V` output is 0 for unknown patterns.
 - The COUNTER counts rising clock edges. `RST` clears it immediately.
 

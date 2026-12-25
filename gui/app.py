@@ -405,7 +405,7 @@ class App(
             if isinstance(node, ParametricGate): self.set_bits(node)
             else: self.say(f"'{node.name}' does not have a configurable bit width")
         else:
-            self.say("Select an adder, encoder, decoder, mux, demux, buffer, register, or counter, then click Set Bits")
+            self.say("Select an adder, ALU, encoder, decoder, mux, demux, buffer, register, or counter, then click Set Bits")
 
     def configure_selected(self):
         if self._typing_in_input(): return

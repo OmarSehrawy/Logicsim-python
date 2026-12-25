@@ -1,5 +1,6 @@
 """Constants, resource paths, node shapes, geometry and routing maths."""
 
+import functools
 import heapq
 import math
 import os
@@ -284,6 +285,7 @@ def or_back(dx=0):
     return cubic((117 + dx, 407), (200 + dx, 300), (200 + dx, 212), (117 + dx, 105))
 
 
+@functools.lru_cache(maxsize=None)     # pure; callers must not mutate the result
 def gate_shapes(kind):
     inverted = kind in ("NAND", "NOR", "XNOR", "NOT")
     pins = SVG_PIN_Y[1 if kind == "NOT" else 2]

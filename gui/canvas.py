@@ -15,6 +15,7 @@ from logic import (
     Switch,
     _FlipFlop,
 )
+from .dialogs import InfoDialog
 from .core import (
     BUBBLE,
     ERASER_RADIUS,
@@ -736,11 +737,31 @@ class CanvasMixin:
             self.arm(None); self.wire_draft = None; self.redraw(); return
         self._show_context_menu(*self.s2w(e.x, e.y), e.x_root, e.y_root)
 
+    def show_info(self, node):
+        values = self.circuit.evaluate_all()
+
+        def names(attr, count, single):
+            found = getattr(node, attr, None)
+            if found: return list(found)
+            if count == 1: return [single]
+            return [f"{single} {i + 1}" for i in range(count)]
+
+        inputs = []
+        for name, src, pin in zip(names("input_names", len(node.inputs), "IN"),
+                                  node.inputs, node.input_pins):
+            text = f"{int(values[src.id][pin])}  (from {src.name})" if src else "0  (not connected)"
+            inputs.append((name, text))
+        outputs = [(name, str(int(values[node.id][i]))) for i, name in
+                   enumerate(names("output_names", node.n_outputs, "OUT"))]
+        InfoDialog(self, node, inputs, outputs, self.theme)
+
     def _show_context_menu(self, wx, wy, x_root, y_root):
         menu = tk.Menu(self, tearoff=False)
         node = self.node_at(wx, wy) or self.node_label_at(wx, wy)
         if node:
             self._clear_selection(); self.selected_nodes.add(node.id)
+            menu.add_command(label="Info", command=lambda: self.show_info(node))
+            menu.add_separator()
             menu.add_command(label="Rotate 90° clockwise", command=lambda: self._rotate_one(node))
             menu.add_command(label="Rename", command=lambda: self.rename(node))
             if isinstance(node, ClockGate):
@@ -824,20 +845,37 @@ class CanvasMixin:
         if self.drag and self.drag.get("mode") == "pen":
             self._draw_stroke(self.drag)
         values = self.circuit.evaluate_all()
+        view = self._visible_area()
         for dst in self.circuit.nodes.values():
             for slot, src in enumerate(dst.inputs):
-                if src:
+                if src and self._wire_visible(dst, slot, view):
                     self._draw_wire(dst, slot, (dst.id, slot) in self.selected_wires, values)
         for jx, jy in self.junctions: self._draw_junction(jx, jy)
         for comment in self.comments:
             self._draw_comment(comment, comment["id"] in self.selected_comments)
         for node in self.circuit.nodes.values():
             if node.id not in self.layout: continue
+            x, y = self.layout[node.id]; w, h = node_size(node)
+            if not _rects_intersect((x, y, x + w, y + h), view): continue
             self._draw_node(node, node.id in self.selected_nodes, values)
         for probe in self.probes: self._draw_probe(probe, values)
         if self.wire_draft: self._draw_wire_draft()
         if self.drag and self.drag.get("mode") == "select_box": self._draw_select_box(self.drag)
         if self._eraser_pos: self._draw_eraser_cursor()
+
+    def _visible_area(self, margin=200):
+        """World rectangle on screen, padded so labels aren't cut off early."""
+        w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if w <= 1 or h <= 1:        # not laid out yet: draw everything
+            return (-math.inf, -math.inf, math.inf, math.inf)
+        x0, y0 = self.s2w(0, 0); x1, y1 = self.s2w(w, h)
+        return (x0 - margin, y0 - margin, x1 + margin, y1 + margin)
+
+    def _wire_visible(self, dst, slot, view):
+        pts = self._wire_points(dst, slot)
+        if not pts: return False
+        xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+        return _rects_intersect((min(xs), min(ys), max(xs), max(ys)), view)
 
     def _draw_grid(self):
         c = self.canvas; t = self.theme
