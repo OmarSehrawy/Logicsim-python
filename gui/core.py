@@ -1,5 +1,4 @@
-"""Constants, resource paths, node shapes, geometry and routing maths."""
-
+"""Settings, themes, node shapes and wire-routing maths."""
 import functools
 import heapq
 import math
@@ -7,7 +6,7 @@ import os
 import sys
 import tkinter as tk
 
-from logic import (
+from sim import (
     BufferGate,
     ButtonSwitch,
     ClockGate,
@@ -15,6 +14,7 @@ from logic import (
     CustomGate,
     Lamp,
     ParametricGate,
+    RamGate,
     RegisterGate,
     SevenSegDecoder,
     SevenSegEncoder,
@@ -180,6 +180,8 @@ def style(node):
 def ic_title(node):
     if isinstance(node, BufferGate):
         return f"BUF ({node.bits}-bit)" if node.bits > 1 else "BUFFER"
+    if isinstance(node, RamGate):
+        return f"RAM {2 ** node.bits}\u00d74"
     if isinstance(node, CounterGate):
         return f"COUNTER ({node.bits}-bit)"
     if isinstance(node, RegisterGate):

@@ -12,12 +12,19 @@ Requires Python 3.8 or newer with tkinter.
 
 | Path | Purpose |
 |------|---------|
-| `logic.py` | Entry point, parts, circuit simulation and state diagrams |
-| `gui/app.py` | Main window, toolbars, simulation, files and templates |
-| `gui/canvas.py` | Drawing, mouse and keyboard input, selection and wiring |
-| `gui/dialogs.py` | Dialogs, truth table and state diagram windows |
-| `gui/core.py` | Settings, themes, shapes and wire-routing math |
-| `assets/` | Toolbar icons (`icons/`) and optional `icon.ico` / `icon.png` |
+| `logic.py` | Entry point |
+| `sim/parts.py` | Every part: gates, arithmetic, memory, buses, flip-flops, terminals |
+| `sim/circuit.py` | Circuits, custom gates, saving to and from dictionaries |
+| `sim/analysis.py` | Truth tables, state diagrams, K-map minimisation |
+| `gui/app.py` | Main window, toolbars, shortcuts, simulation, part picker |
+| `gui/canvas.py` | Mouse input, hit testing, selection |
+| `gui/drawing.py` | Drawing and wire routing |
+| `gui/documents.py` | Files, undo/redo, clipboard, autosave, SVG export |
+| `gui/templates.py` | Example circuits |
+| `gui/dialogs.py` | Editing and info dialogs |
+| `gui/windows.py` | Truth table, state diagram and K-map windows |
+| `gui/core.py` | Settings, themes, shapes, routing maths |
+| `assets/` | Toolbar icons and optional app icon |
 | `components.json` | Your custom gates, created automatically |
 
 ## Quick start
@@ -27,7 +34,7 @@ Requires Python 3.8 or newer with tkinter.
 3. Use the **Input** tool to toggle switches and press buttons.
 4. For clocked circuits, use **Run**, **Step** and **Reset**.
 
-Or open **Templates** for a ready-made circuit: AND demo, half adder, full adder, D flip-flop toggle, 4-bit ripple counter, 4-stage buffer pipeline, or 7-segment counter (0–9).
+Or open **Templates** for a ready-made circuit: AND demo, half adder, full adder, D flip-flop toggle, 4-bit ripple counter, 4-stage buffer pipeline, or 7-segment counter (0–9). **Large Circuits** adds a 4×4 multiplier, a 16-bit gate-level adder and a 4-digit counter.
 
 ## Parts
 
@@ -38,6 +45,8 @@ Or open **Templates** for a ready-made circuit: AND demo, half adder, full adder
 | ALU | ALU (1–8 bits, default 4) |
 | Encoding | ENCODER, DECODER (1–4 bits), 7SEG ENCODER, 7SEG DECODER |
 | Multiplexing | MUX, DEMUX (1–4 select bits) |
+| Memory | RAM (2–256 words of 4 bits) |
+| Buses | BUS MERGE, BUS SPLIT (2–8 bits) |
 | Sequential | CLOCK, SIGNAL GEN, BUFFER, REGISTER, COUNTER (1–8 bits) |
 | Flip-flops | SR LATCH, D LATCH, SR FF, D FF, JK FF, T FF |
 | Input / output | SWITCH, BUTTON, LAMP, 7-SEGMENT |
@@ -52,6 +61,11 @@ Or open **Templates** for a ready-made circuit: AND demo, half adder, full adder
 ## Tools and analysis
 
 - **Toolbar tools:** Select, Input, Trace Connection, Pan, Omni-Eraser, Pen and Text Box.
+- **K-Maps** (under **Analyze**): maps and minimal expressions for up to 4 switches.
+- **Export SVG:** saves the whole board as a vector image.
+- **Autosave:** unsaved work is written to `autosave.json` every 30 seconds and offered for recovery after a crash.
+- **Search:** type in the box above the part list; `Enter` picks the best match.
+- **RAM** writes on a rising `CLK` edge when `WE` is 1. A bus wire only connects a BUS MERGE to a BUS SPLIT of the same width.
 - **Truth Table:** every SWITCH combination and the resulting LAMP values (up to 10 inputs).
 - **State Diagram:** states reachable from reset, up to 6 inputs and 64 states. Edge-triggered parts need a CLOCK.
 - **Create Gate:** turns the board into a reusable part. SWITCHes become inputs and LAMPs become outputs, ordered top to bottom. **Manage Gates** renames or deletes them.

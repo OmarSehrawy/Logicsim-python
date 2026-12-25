@@ -1,12 +1,11 @@
-"""The main window, assembled from the mixins."""
-
-import json
+"""Main window: toolbars, shortcuts, simulation, tracing and the part picker."""
 import os
+import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import messagebox, simpledialog, ttk
 
-from logic import (
+from sim import (
     BufferGate,
     Circuit,
     ClockGate,
@@ -15,11 +14,9 @@ from logic import (
     MAX_FREQ_HZ,
     MIN_FREQ_HZ,
     ParametricGate,
-    RegisterGate,
     SignalGenGate,
-    Switch,
-    _FlipFlop,
 )
+from .canvas import CanvasMixin
 from .core import (
     GRID_SIZE,
     LIBRARY_PATH,
@@ -37,23 +34,64 @@ from .dialogs import (
     CommentDialog,
     ComponentDialog,
     SignalGenDialog,
-    StateDiagramWindow,
-    TruthTableWindow,
     _center,
 )
-from .canvas import CanvasMixin
+from .documents import DocumentsMixin
+from .drawing import DrawingMixin
+from .templates import TemplatesMixin
+from .windows import KMapWindow, StateDiagramWindow, TruthTableWindow
 
 
-class App(
-    CanvasMixin,
-    tk.Tk,
-):
+class App(DocumentsMixin, TemplatesMixin, CanvasMixin, DrawingMixin, tk.Tk):
+    # ---- K-maps ------------------------------------------------------
+
+    def show_kmaps(self):
+        self._run_in_background(
+            "K-Map", lambda circuit, layout: circuit.truth_table(layout, max_inputs=4),
+            lambda result: KMapWindow(self, *result, self.theme))
+
+    # ---- picker search -----------------------------------------------
+
+    def _build_search(self):
+        self.search_var = tk.StringVar()
+        self.search_row = tk.Frame(self.sidebar); self.search_row.pack(side="top", fill="x")
+        self.search_label = tk.Label(self.search_row, text="Search")
+        self.search_label.pack(side="left", padx=(6, 4))
+        self.search_entry = tk.Entry(self.search_row, textvariable=self.search_var, relief="flat")
+        self.search_entry.pack(side="left", fill="x", expand=True, padx=(0, 6), pady=6)
+        self.search_var.trace_add("write", lambda *_: self.refresh_palette())
+        self.search_entry.bind("<Return>", self._arm_first_match)
+        self.search_entry.bind("<Escape>", self._clear_search)
+
+    def _matching_parts(self):
+        query = self.search_var.get().strip().lower()
+        found = {}
+        for category, kinds in self.library.categories().items():
+            hits = [k for k in kinds if query in k.lower() or query in category.lower()]
+            if hits: found[category] = hits
+        return found
+
+    def _arm_first_match(self, _event=None):
+        kinds = [k for hits in self._matching_parts().values() for k in hits]
+        query = self.search_var.get().strip().lower()
+        if kinds and query:
+            kinds.sort(key=lambda k: (k.lower() != query, not k.lower().startswith(query)))
+            self.set_tool("select"); self.arm(kinds[0]); self.canvas.focus_set()
+        return "break"
+
+    def _clear_search(self, _event=None):
+        self.search_var.set(""); self.canvas.focus_set()
+        return "break"
+
     def __init__(self):
         super().__init__()
         self.geometry("1220x740")
         self._set_app_icon()
 
         self.library = Library()
+        self._job = None              # background calculation
+        self._exporting = self._was_searching = False
+        self._open_state = {}
         self.circuit = Circuit(self.library)
         self.layout = {}
         self.wire_paths = {}
@@ -103,6 +141,7 @@ class App(
         self._update_title()
         self._saved_snapshot = self._current_snapshot()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.after(300, self.start_autosave)
 
     # ---- properties (compat with old call sites) ----------------------
 
@@ -184,8 +223,9 @@ class App(
         for text, cmd in (("Templates", self.show_templates),
                           ("Key List", self.show_key_list), ("Create Gate", self.create_gate),
                           ("Manage Gates", self.manage_gates),
-                          ("Clear Board", self.clear_board), ("Truth Table", self.show_truth_table),
-                          ("State Diagram", self.show_state_diagram)):
+                          ("Clear Board", self.clear_board),
+                          ("Analyze \u25be", self.show_analyze_menu),
+                          ("Export SVG", self.export_svg)):
             b = tk.Button(self.bar1, text=text, command=cmd, relief="flat", padx=9, pady=5)
             b.pack(side="left"); self.menu_buttons.append(b)
 
@@ -274,6 +314,7 @@ class App(
         self.body = tk.Frame(self); self.body.pack(fill="both", expand=True)
         self.sidebar = tk.Frame(self.body, width=180); self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
+        self._build_search()
         self.tree = ttk.Treeview(self.sidebar, show="tree", selectmode="browse")
         self.tree.column("#0", width=160)
         scroll = ttk.Scrollbar(self.sidebar, orient="vertical", command=self.tree.yview)
@@ -295,6 +336,7 @@ class App(
             ("<Leave>", self._on_canvas_leave), ("<Configure>", lambda e: self.redraw()),
         ):
             self.canvas.bind(seq, fn)
+        self.canvas.bind("<ButtonPress-1>", lambda _e: self.canvas.focus_set(), add="+")
 
         for seq, fn in (
             ("<Escape>", self._on_escape), ("<Delete>", self._on_delete_key),
@@ -317,6 +359,9 @@ class App(
     def _apply_theme(self):
         t = self.theme
         self.configure(bg=t["panel_bg"])
+        self.search_row.configure(bg=t["panel_bg"])
+        self.search_label.configure(bg=t["panel_bg"], fg=t["text"])
+        self.search_entry.configure(bg=t["tree_bg"], fg=t["text"], insertbackground=t["text"])
         for w in (self.bar1, self.bar2, self.sidebar): w.configure(bg=t["panel_bg"])
         self.body.configure(bg=t["bg"]); self.canvas.configure(bg=t["bg"])
         for w in (self.top_divider, self.mid_divider, self.side_divider, self.sep1, self.sep2, self.sep3):
@@ -744,10 +789,15 @@ class App(
     # ---- picker ------------------------------------------------------
 
     def refresh_palette(self):
-        was_open = {i: self.tk.getboolean(self.tree.item(i, "open"))
-                    for i in self.tree.get_children()}
+        searching = bool(self.search_var.get().strip())
+        if not (searching and self._was_searching):     # remember folding before a search
+            if not self._was_searching:
+                self._open_state = {i: self.tk.getboolean(self.tree.item(i, "open"))
+                                    for i in self.tree.get_children()}
+        self._was_searching = searching
+        was_open = {} if searching else self._open_state
         self.tree.delete(*self.tree.get_children())
-        for cat, kinds in self.library.categories().items():
+        for cat, kinds in self._matching_parts().items():
             iid = "cat:" + cat
             self.tree.insert("", "end", iid=iid, text=cat, open=was_open.get(iid, True))
             for kind in kinds:
@@ -932,269 +982,51 @@ class App(
         y = self.winfo_rooty() + (self.winfo_height() - w.winfo_height()) // 2
         w.geometry(f"+{max(0, x)}+{max(0, y)}")
 
-    def show_templates(self):
-        menu = tk.Menu(self, tearoff=False)
-        menu.add_command(label="AND Gate Demonstration", command=lambda: self.load_template("and"))
-        menu.add_command(label="Half Adder", command=lambda: self.load_template("half_adder"))
-        menu.add_command(label="Full Adder", command=lambda: self.load_template("full_adder"))
-        menu.add_separator()
-        menu.add_command(label="D Flip-Flop Toggle (\u00f72)", command=lambda: self.load_template("dff_toggle"))
-        menu.add_command(label="4-Bit Ripple Counter (JK FF)", command=lambda: self.load_template("ripple_counter"))
-        menu.add_command(label="4-Stage Buffer Pipeline", command=lambda: self.load_template("buffer_pipeline"))
-        menu.add_command(label="7-Segment Counter (0\u20139)", command=lambda: self.load_template("bcd_7seg"))
+    def show_analyze_menu(self):
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="Truth Table", command=self.show_truth_table)
+        menu.add_command(label="K-Maps", command=self.show_kmaps)
+        menu.add_command(label="State Diagram", command=self.show_state_diagram)
         try: menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
         finally: menu.grab_release()
 
-    def load_template(self, template):
-        if (self.circuit.nodes or self.strokes or self.comments) and not messagebox.askokcancel(
-                "Load Template", "Replace the current board with this template?"): return
-        circuit, layout = Circuit(self.library), {}
-
-        def add(kind, x, y):
-            node = circuit.add(kind); w, h = node_size(node)
-            sx = round((x - w / 2) / GRID_SIZE) * GRID_SIZE
-            sy = round((y - h / 2) / GRID_SIZE) * GRID_SIZE
-            layout[node.id] = [sx, sy]; return node
-
-        try:
-            if template == "and":
-                a, b = add("SWITCH", 100, 100), add("SWITCH", 100, 220)
-                g, o = add("AND", 300, 160), add("LAMP", 500, 160)
-                circuit.connect(a, g, 0); circuit.connect(b, g, 1); circuit.connect(g, o, 0)
-            elif template == "half_adder":
-                a, b = add("SWITCH", 100, 120), add("SWITCH", 100, 240)
-                blk = add("HALF ADDER", 330, 180)
-                s, c = add("LAMP", 590, 140), add("LAMP", 590, 260)
-                circuit.connect(a, blk, 0); circuit.connect(b, blk, 1)
-                circuit.connect(blk, s, 0, 0); circuit.connect(blk, c, 0, 1)
-            elif template == "full_adder":
-                a, b, ci = add("SWITCH", 100, 80), add("SWITCH", 100, 180), add("SWITCH", 100, 280)
-                blk = add("FULL ADDER", 350, 180)
-                s, c = add("LAMP", 650, 140), add("LAMP", 650, 260)
-                circuit.connect(a, blk, 0); circuit.connect(b, blk, 1); circuit.connect(ci, blk, 2)
-                circuit.connect(blk, s, 0, 0); circuit.connect(blk, c, 0, 1)
-            elif template == "dff_toggle":
-                clk = add("CLOCK", 120, 200)
-                clk.set_frequency(1.0)
-                ff = add("D FF", 340, 180)
-                lamp = add("LAMP", 540, 180)
-                circuit.connect(clk, ff, 1, 0)   # CLK
-                circuit.connect(ff, ff, 0, 1)    # ~Q -> D
-                circuit.connect(ff, lamp, 0, 0)  # Q -> LAMP
-            elif template == "ripple_counter":
-                clk = add("CLOCK", 100, 220)
-                clk.set_frequency(2.0)
-                en = add("SWITCH", 100, 120)
-                en.name = "EN"; en.state = True
-                ffs = [add("JK FF", 280 + i * 180, 200) for i in range(4)]
-                lamps = [add("LAMP", 280 + i * 180, 80) for i in range(4)]
-                for i, ff in enumerate(ffs):
-                    ff.name = f"B{i}"
-                    circuit.connect(en, ff, 0, 0)     # J = 1
-                    circuit.connect(en, ff, 2, 0)     # K = 1
-                    circuit.connect(clk if i == 0 else ffs[i - 1], ff, 1, 0 if i == 0 else 1)  # ripple on ~Q rising edge
-                    circuit.connect(ff, lamps[i], 0, 0)
-                circuit.reset_state()
-            elif template == "buffer_pipeline":
-                gen = add("SIGNAL GEN", 120, 180)
-                gen.set_config("1000", 1.0, True)
-                bufs = [add("BUFFER", 290 + i * 150, 180) for i in range(4)]
-                lamps = [add("LAMP", 290 + i * 150, 80) for i in range(4)]
-                prev = gen
-                for i, buf in enumerate(bufs):
-                    buf.name = f"REG{i + 1}"
-                    circuit.connect(prev, buf, 0, 0)
-                    circuit.connect(buf, lamps[i], 0, 0)
-                    prev = buf
-            elif template == "bcd_7seg":
-                clk = add("CLOCK", 100, 260); clk.set_frequency(1.0)
-                cnt = add("COUNTER", 280, 260); cnt.name = "COUNT"
-                dec = add("7SEG DECODER", 500, 260); dec.name = "DECODE"
-                disp = add("7-SEGMENT", 700, 260); disp.name = "DIGIT"
-                rst10 = add("AND", 280, 420); rst10.name = "RST10"
-                circuit.connect(clk, cnt, 0, 0)           # CLK
-                for i in range(4):
-                    circuit.connect(cnt, dec, i, i)       # Q_i -> D_i
-                for i in range(7):
-                    circuit.connect(dec, disp, i, i)      # A..G
-                circuit.connect(cnt, rst10, 0, 1)         # Q1 (2)
-                circuit.connect(cnt, rst10, 1, 3)         # Q3 (8): 10 resets to 0
-                circuit.connect(rst10, cnt, 1, 0)         # async RST
-                circuit.reset_state()
-        except (KeyError, ValueError, IndexError) as exc:
-            messagebox.showerror("Template", f"Could not build template:\n{exc}"); return
-
-        self._begin_history()
-        prev = self._current_snapshot(); prev_undo = list(self._undo_stack)
-        self._load(circuit, layout, None)
-        if template == "bcd_7seg":
-            self.comments = [{"id": 1, "x": 40, "y": 80,
-                              "text": "7-Segment Counter (0\u20139)\nClick Run to count!"}]
-            self._next_comment_id = 2
-            self.redraw()
-        self._undo_stack = prev_undo + [prev]; self._redo_stack.clear()
-        self._saved_snapshot = None
-        if template in ("dff_toggle", "ripple_counter", "buffer_pipeline", "bcd_7seg"):
-            self.say("Template loaded — click Run or Step to animate", ok=True)
-        else:
-            self.say("Template loaded — save it as a project when ready", ok=True)
-
     def show_truth_table(self):
-        try: inputs, outputs, rows = self.circuit.truth_table(self.layout)
-        except ValueError as exc: messagebox.showinfo("Truth Table", str(exc)); return
-        TruthTableWindow(self, inputs, outputs, rows, self.theme)
+        self._run_in_background(
+            "Truth Table", lambda circuit, layout: circuit.truth_table(layout),
+            lambda result: TruthTableWindow(self, *result, self.theme))
 
     def show_state_diagram(self):
-        try: result = self.circuit.state_diagram(self.layout)
-        except ValueError as exc: messagebox.showinfo("State Diagram", str(exc)); return
-        StateDiagramWindow(self, *result, self.theme)
+        self._run_in_background(
+            "State Diagram", lambda circuit, layout: circuit.state_diagram(layout),
+            lambda result: StateDiagramWindow(self, *result, self.theme))
 
-    # ---- file / history ----------------------------------------------
+    def _run_in_background(self, title, work, show):
+        """Run work(circuit, layout) on a thread, then show(result) here.
 
-    def new_file(self):
-        if (self.circuit.nodes or self.strokes or self.comments) and not messagebox.askokcancel(
-                "New File", "Discard the current circuit?"): return
-        self._load(Circuit(self.library), {}, None)
+        The thread gets a private copy of the circuit, because the calculation
+        changes switch states and the board stays editable meanwhile. Only
+        this (the main) thread may touch tkinter, so it polls for the result.
+        """
+        if self._job and self._job.is_alive():
+            self.say("Still working on the previous calculation\u2026"); return
+        circuit, layout = Circuit.from_dict(self.circuit.to_dict(self.layout), self.library)
+        outcome = {}
 
-    def open_file(self):
-        path = filedialog.askopenfilename(filetypes=[("Circuit files", "*.json"),
-                                                      ("All files", "*.*")])
-        if not path: return
-        try:
-            with open(path) as f: data = json.load(f)
-            circuit, layout = Circuit.from_dict(data, self.library)
-        except Exception as exc:
-            messagebox.showerror("Open File", f"Could not open file:\n{exc}"); return
-        self._save_library(); self.refresh_palette()
-        wire_paths = {}
-        for key, pts in data.get("wire_paths", {}).items():
-            d, s = key.split(":"); wire_paths[(int(d), int(s))] = pts
-        self._load(circuit, layout, path, wire_paths=wire_paths,
-                   strokes=data.get("strokes", []), comments=data.get("comments", []))
-        self.probes = [dict(x) for x in data.get("probes", [])]
-        self.junctions = [list(x) for x in data.get("junctions", [])]
-        self._saved_snapshot = self._current_snapshot(); self.redraw()
+        def compute():
+            try: outcome["result"] = work(circuit, layout)
+            except Exception as exc: outcome["error"] = exc
 
-    def _begin_history(self):
-        if self._history_before is None: self._history_before = self._current_snapshot()
+        def poll():
+            if self._job.is_alive():
+                self.after(30, poll); return
+            self.configure(cursor=""); self.say("")
+            if "error" in outcome: messagebox.showinfo(title, str(outcome["error"]))
+            else: show(outcome["result"])
 
-    def _commit_history(self):
-        before, self._history_before = self._history_before, None
-        if before is None: return
-        after = self._current_snapshot()
-        if before != after:
-            self._undo_stack.append(before)
-            if len(self._undo_stack) > 100: self._undo_stack.pop(0)
-            self._redo_stack.clear()
-
-    def _restore_history(self, snapshot):
-        data = json.loads(snapshot)
-        circuit, layout = Circuit.from_dict(data, self.library)
-        self.circuit, self.layout = circuit, layout
-        self.wire_paths = {}
-        for key, pts in data.get("wire_paths", {}).items():
-            d, s = key.split(":"); self.wire_paths[(int(d), int(s))] = pts
-        self.strokes = [dict(x) for x in data.get("strokes", [])]
-        self.comments = [dict(x) for x in data.get("comments", [])]
-        self.probes = [dict(x) for x in data.get("probes", [])]
-        self.junctions = [list(x) for x in data.get("junctions", [])]
-        self._next_comment_id = max((c["id"] for c in self.comments), default=0) + 1
-        self._comment_boxes = {}; self._clear_selection(); self._trace = None
-        self.wire_draft = None; self.drag = None; self._history_before = None
-        self.redraw(); self._update_title()
-
-    def undo(self, _event=None):
-        if self._typing_in_input() or not self._undo_stack: return "break"
-        self._redo_stack.append(self._current_snapshot())
-        self._restore_history(self._undo_stack.pop()); self.say("Undo", ok=True); return "break"
-
-    def redo(self, _event=None):
-        if self._typing_in_input() or not self._redo_stack: return "break"
-        self._undo_stack.append(self._current_snapshot())
-        self._restore_history(self._redo_stack.pop()); self.say("Redo", ok=True); return "break"
-
-    # ---- clipboard ---------------------------------------------------
-
-    def copy_selection(self, _event=None):
-        if self._typing_in_input(): return
-        ids = set(self.selected_nodes)
-        for dst_id, slot in self.selected_wires:
-            dst = self.circuit.nodes.get(dst_id)
-            if dst and 0 <= slot < len(dst.inputs) and dst.inputs[slot]:
-                ids.add(dst_id); ids.add(dst.inputs[slot].id)
-        if not ids and not self.selected_comments and not self.selected_strokes:
-            self.say("Select components or annotations to copy"); return "break"
-        data = self.circuit.to_dict(self.layout, include_library=True)
-        copied_nodes = [dict(n) for n in data["nodes"] if n["id"] in ids]
-        for e in copied_nodes:
-            e["inputs"] = [r if r and r[0] in ids else None for r in e["inputs"]]
-        node_ids = {n["id"] for n in copied_nodes}
-        self._clipboard = {
-            "nodes": copied_nodes, "components": data.get("components", {}),
-            "wire_paths": {f"{d}:{s}": pts for (d, s), pts in self.wire_paths.items()
-                           if d in node_ids and self.circuit.nodes[d].inputs[s]
-                           and self.circuit.nodes[d].inputs[s].id in node_ids},
-            "comments": [dict(c) for c in self.comments if c["id"] in self.selected_comments],
-            "strokes": [dict(st) for st in self.strokes if id(st) in self.selected_strokes],
-            "probes": [dict(p) for p in self.probes if p["dst_id"] in node_ids
-                       and self.circuit.nodes[p["dst_id"]].inputs[p["slot"]]
-                       and self.circuit.nodes[p["dst_id"]].inputs[p["slot"]].id in node_ids],
-        }
-        self.say(f"Copied {len(copied_nodes) + len(self._clipboard['comments']) + len(self._clipboard['strokes'])} item(s)",
-                 ok=True)
-        return "break"
-
-    def paste_selection(self, _event=None):
-        if self._typing_in_input() or not self._clipboard: return "break"
-        self._begin_history(); clip = self._clipboard; offset = 40; id_map = {}; new_nodes = []
-        for e in clip["nodes"]:
-            node = self.circuit.add(e["kind"])
-            if "bits" in e and isinstance(node, ParametricGate): self.circuit.set_bits(node, e["bits"])
-            if isinstance(node, Switch): node.state = bool(e.get("state", False))
-            if isinstance(node, ClockGate):
-                if "frequency" in e: node.set_frequency(e["frequency"])
-                node.state = bool(e.get("state", False))
-            elif isinstance(node, SignalGenGate):
-                node.set_config(e.get("pattern", node.pattern), e.get("frequency", node.frequency),
-                                e.get("loop", node.loop))
-                node.index = max(0, min(int(e.get("index", 0)), len(node.pattern) - 1))
-                node.done = bool(e.get("done", False))
-                node.state = bool(e.get("state", node.pattern[node.index] == "1"))
-            elif isinstance(node, BufferGate) and isinstance(e.get("state"), list):
-                saved = [bool(v) for v in e["state"]]
-                node.state = [saved[i] if i < len(saved) else False for i in range(node.bits)]
-            elif isinstance(node, RegisterGate):
-                if isinstance(e.get("state"), list):
-                    saved = [bool(v) for v in e["state"]]
-                    node.state = [saved[i] if i < len(saved) else False for i in range(node.bits)]
-                node.prev_clk = bool(e.get("prev_clk", False))
-            elif isinstance(node, _FlipFlop):
-                node.q = bool(e.get("q", False))
-                node.q_bar = bool(e.get("q_bar", not node.q))
-                node.prev_clk = bool(e.get("prev_clk", False))
-            id_map[e["id"]] = node.id
-            self.layout[node.id] = [e["x"] + offset, e["y"] + offset]; new_nodes.append(node)
-        for e in clip["nodes"]:
-            dst = self.circuit.nodes[id_map[e["id"]]]
-            for slot, ref in enumerate(e["inputs"]):
-                if ref and ref[0] in id_map:
-                    self.circuit.connect(self.circuit.nodes[id_map[ref[0]]], dst, slot, ref[1])
-        for key, pts in clip.get("wire_paths", {}).items():
-            od, os_ = map(int, key.split(":"))
-            if od in id_map:
-                self.wire_paths[(id_map[od], os_)] = [[x + offset, y + offset] for x, y in pts]
-        for p in clip.get("probes", []):
-            if p["dst_id"] in id_map:
-                self.probes.append({"dst_id": id_map[p["dst_id"]], "slot": p["slot"]})
-        self._clear_selection(); self.selected_nodes.update(n.id for n in new_nodes)
-        for c in clip.get("comments", []):
-            item = dict(c, id=self._next_comment_id, x=c["x"] + offset, y=c["y"] + offset)
-            self._next_comment_id += 1; self.comments.append(item)
-            self.selected_comments.add(item["id"])
-        for st in clip.get("strokes", []):
-            item = dict(st, points=[[x + offset, y + offset] for x, y in st["points"]])
-            self.strokes.append(item); self.selected_strokes.add(id(item))
-        self._commit_history(); self.redraw(); self.say("Pasted selection", ok=True); return "break"
+        self.configure(cursor="watch"); self.say(f"Calculating {title.lower()}\u2026")
+        self._job = threading.Thread(target=compute, daemon=True)
+        self._job.start()
+        self.after(10, poll)
 
     # ---- probes ------------------------------------------------------
 
@@ -1211,61 +1043,6 @@ class App(
         if existing: self.probes.remove(existing); self.say("Signal probe removed", ok=True)
         else: self.probes.append({"dst_id": key[0], "slot": key[1]})
         self._commit_history(); self.redraw(); return "break"
-
-    # ---- persistence -------------------------------------------------
-
-    def _document_data(self):
-        data = self.circuit.to_dict(self.layout, include_library=True)
-        if self.wire_paths:
-            data["wire_paths"] = {f"{d}:{s}": pts for (d, s), pts in self.wire_paths.items() if pts}
-        if self.strokes:    data["strokes"] = self.strokes
-        if self.comments:   data["comments"] = self.comments
-        if self.probes:     data["probes"] = self.probes
-        if self.junctions:  data["junctions"] = self.junctions
-        return data
-
-    def _current_snapshot(self):
-        return json.dumps(self._document_data(), sort_keys=True, separators=(",", ":"))
-
-    def is_unsaved(self):
-        return self._saved_snapshot is None or self._current_snapshot() != self._saved_snapshot
-
-    def save_file(self):
-        path = self.path or filedialog.asksaveasfilename(
-            defaultextension=".json", filetypes=[("Circuit files", "*.json")])
-        if not path: return False
-        try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(self._document_data(), f, indent=2)
-        except OSError as exc:
-            messagebox.showerror("Save File", f"Could not save file:\n{exc}"); return False
-        self.path = path; self._saved_snapshot = self._current_snapshot()
-        self._update_title(); self.say(""); return True
-
-    def on_close(self):
-        if self.is_unsaved():
-            choice = messagebox.askyesnocancel("Unsaved Project",
-                                               "This project has unsaved changes.\n\nSave before closing?")
-            if choice is None: return
-            if choice and not self.save_file(): return
-        self._stop_sim()
-        self.destroy()
-
-    def _load(self, circuit, layout, path, wire_paths=None, strokes=None, comments=None):
-        self._stop_sim()
-        self.circuit, self.layout, self.path = circuit, layout, path
-        self.wire_paths = dict(wire_paths or {})
-        self.strokes = [dict(s) for s in (strokes or [])]
-        self.comments = [dict(c) for c in (comments or [])]
-        self.probes = []; self.junctions = []
-        self.sim_cycle_count = 0; self._update_cycle_label()
-        self._next_comment_id = max((c["id"] for c in self.comments), default=0) + 1
-        self._comment_boxes = {}; self.wire_draft = None; self.drag = None
-        self._eraser_pos = None; self._clear_selection(); self.reset_view(); self.arm(None)
-        self._trace = None
-        self._update_title(); self._saved_snapshot = self._current_snapshot()
-        self._undo_stack.clear(); self._redo_stack.clear(); self._history_before = None
-        self.redraw()
 
     # ---- rename / set_bits / comments --------------------------------
 

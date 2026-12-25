@@ -1,1 +1,1 @@
-"""GUI layer of the gate simulator (tkinter)."""
+"""The tkinter interface."""
